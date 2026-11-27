@@ -4,9 +4,9 @@
   --current: #22c3ee; --fast: #ff8a1f;
 }
 * { box-sizing: border-box; }
-html, body { height: 100%; margin: 0; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
 body { font: 14px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--text); background: var(--bg);
-  display: grid; grid-template-rows: auto 1fr auto; }
+  display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr) auto; }
 header { display: flex; gap: 8px; align-items: center; padding: 8px 12px; background: #11161f; color: #fff; flex-wrap: wrap; }
 .brand { font-weight: 700; font-size: 16px; margin-right: 8px; }
 .brand span { color: var(--current); font-weight: 500; }
@@ -15,7 +15,7 @@ button, .btn, select { font: inherit; border: 1px solid #3a4352; background: #22
 button:disabled { opacity: .45; cursor: default; }
 button.primary { background: var(--accent); border-color: var(--accent); }
 button.ghost { background: transparent; }
-main { display: grid; grid-template-columns: 300px 1fr 340px; min-height: 0; }
+main { display: grid; grid-template-columns: 300px minmax(0, 1fr) 340px; min-height: 0; min-width: 0; }
 aside { background: var(--panel); overflow: auto; min-height: 0; }
 #stepsPane { border-right: 1px solid var(--line); }
 #detailPane { border-left: 1px solid var(--line); }
@@ -33,8 +33,9 @@ aside { background: var(--panel); overflow: auto; min-height: 0; }
 .badge.err { background: #fdecea; color: var(--err); }
 .badge.fast { background: #fff0e3; color: #b85b00; }
 .hint-text { color: var(--muted); font-size: 12px; padding: 4px 12px 12px; }
-#viewerPane { position: relative; min-height: 0; }
-#viewer { position: absolute; inset: 0; }
+#viewerPane { position: relative; min-height: 0; min-width: 0; overflow: hidden; }
+#viewer { position: absolute; inset: 0; overflow: hidden; }
+#viewer canvas { display: block; width: 100%; height: 100%; }
 #emptyState { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 24px; color: var(--muted); }
 #emptyState h2 { color: var(--text); margin: 0 0 6px; }
 #emptyState p { max-width: 460px; }
@@ -63,7 +64,7 @@ footer { display: flex; justify-content: space-between; gap: 12px; padding: 5px 
 #status.err { color: var(--err); }
 #status.ok { color: #2e7d32; }
 @media (max-width: 1000px) {
-  main { grid-template-columns: 1fr; grid-template-rows: 45vh auto auto; }
+  main { grid-template-columns: minmax(0, 1fr); grid-template-rows: 45vh auto auto; overflow-y: auto; }
   #viewerPane { order: -1; min-height: 45vh; }
 }
 #emptyState[hidden] { display: none; }
