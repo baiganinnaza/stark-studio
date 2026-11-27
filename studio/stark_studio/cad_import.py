@@ -1,6 +1,7 @@
 """Импорт STEP через OpenCascade (XCAF): дерево сборки, имена, цвета, матрицы, сетки."""
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -61,6 +62,10 @@ def _label_name(label: TDF_Label) -> str:
         return ""
     name = attr.Get().ToExtString()
     if name.startswith("=>"):  # автоимя компонента вида "=>[0:1:1:2]"
+        return ""
+    if re.fullmatch(r"NAUO\d+", name.strip()):
+        # SolidWorks и др. называют экземпляры служебно (NAUO1, NAUO2…), а настоящее имя
+        # хранят в PRODUCT: берём имя детали, на которую ссылается экземпляр
         return ""
     return fix_encoding(name)
 
