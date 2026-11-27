@@ -1,5 +1,8 @@
 """Короткие подсказки к шагам (≤80 символов): LLM, если есть ключ API, иначе шаблон.
 
+Провайдеры LLM: Anthropic (Claude API) и OpenRouter (OpenAI-совместимый API, через него
+доступны модели разных поставщиков). Выбор: `STARK_LLM_PROVIDER`, иначе по заданному ключу.
+
 В LLM уходят только названия изделия и деталей, инструмент и крепёж. Геометрия и
 сам CAD-файл компьютер не покидают (NDA).
 """
@@ -8,12 +11,34 @@ from __future__ import annotations
 import json
 import os
 import re
+import urllib.error
+import urllib.request
 
 from .steps import base_name
 
 MAX_LEN = 80
 LANGS = ("ru", "kk", "en")
-DEFAULT_MODEL = os.environ.get("STARK_LLM_MODEL", "claude-opus-5-5")
+PROVIDERS = ("anthropic", "openrouter")
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openrouter": "anthropic/claude-opus-5.5"}
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+
+
+def llm_provider() -> str | None:
+    """Какой провайдер LLM использовать: из `STARK_LLM_PROVIDER` или по заданному ключу API."""
+    p = os.environ.get("STARK_LLM_PROVIDER", "").strip().lower()
+    if p:
+        if p not in PROVIDERS:
+            raise ValueError(f"STARK_LLM_PROVIDER={p!r}: допустимо {', '.join(PROVIDERS)}")
+        return p
+    if os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"):
+        return "anthropic"
+    if os.environ.get("OPENROUTER_API_KEY"):
+        return "openrouter"
+    return None
+
+
+def llm_model(provider: str) -> str:
+    return os.environ.get("STARK_LLM_MODEL") or DEFAULT_MODELS[provider]
 
 
 def template_hint(step: dict, names: dict[str, str], lang: str = "ru") -> str:
@@ -54,23 +79,12 @@ def _llm_payload(product: str, steps: list[dict], names: dict[str, str]) -> list
 LANG_NAMES = {"ru": "русском", "kk": "казахском", "en": "английском"}
 
 
-def llm_hints(product: str, steps: list[dict], names: dict[str, str], lang: str = "ru") -> dict[str, str]:
-    """Сгенерировать подсказки через Claude API. Бросает исключение, если API недоступен."""
+def _ask_anthropic(prompt: str) -> str:
     import anthropic
 
     client = anthropic.Anthropic()
-    payload = _llm_payload(product, steps, names)
-    prompt = (
-        f"Изделие: {product}.\n"
-        f"Ниже шаги сборки в JSON. Для каждого шага напиши подсказку сборщику на {LANG_NAMES.get(lang, 'русском')} языке, "
-        f"которую он прочитает в AR-очках во время работы: 1 короткое предложение, повелительное наклонение, "
-        f"не длиннее {MAX_LEN} символов, без кавычек и нумерации. Упомяни крепёж с количеством и момент затяжки, если он указан. "
-        "Не выдумывай инструмент и размеры, которых нет в данных.\n"
-        'Ответ: только JSON-объект вида {"<key>": "<подсказка>"} для каждого key.\n\n'
-        + json.dumps(payload, ensure_ascii=False)
-    )
     kwargs = dict(
-        model=DEFAULT_MODEL,
+        model=llm_model("anthropic"),
         max_tokens=8000,
         output_config={"effort": "low"},
         messages=[{"role": "user", "content": prompt}],
@@ -81,7 +95,50 @@ def llm_hints(product: str, steps: list[dict], names: dict[str, str], lang: str 
         resp = client.messages.create(**kwargs)
     if resp.stop_reason == "refusal":
         raise RuntimeError("Модель отказалась отвечать")
-    text = "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+    return "".join(b.text for b in resp.content if getattr(b, "type", "") == "text")
+
+
+def _ask_openrouter(prompt: str) -> str:
+    key = os.environ.get("OPENROUTER_API_KEY")
+    if not key:
+        raise RuntimeError("Не задан OPENROUTER_API_KEY")
+    body = json.dumps({
+        "model": llm_model("openrouter"),
+        "max_tokens": 8000,
+        "messages": [{"role": "user", "content": prompt}],
+    }).encode()
+    req = urllib.request.Request(
+        os.environ.get("OPENROUTER_BASE_URL", OPENROUTER_URL), data=body, method="POST",
+        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "X-Title": "Stark Studio"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=180) as r:
+            resp = json.loads(r.read().decode())
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"OpenRouter HTTP {e.code}: {e.read().decode(errors='replace')[:300]}") from e
+    if "error" in resp:
+        raise RuntimeError(f"OpenRouter: {resp['error']}")
+    choice = (resp.get("choices") or [{}])[0]
+    if choice.get("finish_reason") in ("content_filter", "refusal"):
+        raise RuntimeError("Модель отказалась отвечать")
+    return (choice.get("message") or {}).get("content") or ""
+
+
+def llm_hints(product: str, steps: list[dict], names: dict[str, str], lang: str = "ru",
+              provider: str | None = None) -> dict[str, str]:
+    """Сгенерировать подсказки через LLM (Anthropic или OpenRouter). Бросает исключение, если API недоступен."""
+    provider = provider or llm_provider() or "anthropic"
+    payload = _llm_payload(product, steps, names)
+    prompt = (
+        f"Изделие: {product}.\n"
+        f"Ниже шаги сборки в JSON. Для каждого шага напиши подсказку сборщику на {LANG_NAMES.get(lang, 'русском')} языке, "
+        f"которую он прочитает в AR-очках во время работы: 1 короткое предложение, повелительное наклонение, "
+        f"не длиннее {MAX_LEN} символов, без кавычек и нумерации. Упомяни крепёж с количеством и момент затяжки, если он указан. "
+        "Не выдумывай инструмент и размеры, которых нет в данных.\n"
+        'Ответ: только JSON-объект вида {"<key>": "<подсказка>"} для каждого key.\n\n'
+        + json.dumps(payload, ensure_ascii=False)
+    )
+    text = _ask_openrouter(prompt) if provider == "openrouter" else _ask_anthropic(prompt)
     m = re.search(r"\{.*\}", text, re.S)
     if not m:
         raise RuntimeError("LLM вернул ответ без JSON")
@@ -91,13 +148,17 @@ def llm_hints(product: str, steps: list[dict], names: dict[str, str], lang: str 
 
 def generate_hints(product: str, steps: list[dict], names: dict[str, str], lang: str = "ru",
                    use_llm: bool | None = None) -> tuple[dict[str, str], str]:
-    """Возвращает (подсказки, источник: 'llm' | 'template')."""
-    if use_llm is None:
-        use_llm = bool(os.environ.get("ANTHROPIC_API_KEY") or os.environ.get("ANTHROPIC_AUTH_TOKEN"))
+    """Возвращает (подсказки, источник: 'llm' | 'template ...')."""
     hints = {st["hintKey"]: template_hint(st, names, lang) for st in steps}
+    try:
+        provider = llm_provider()
+    except ValueError as e:
+        return hints, f"template ({e})"
+    if use_llm is None:
+        use_llm = provider is not None
     if use_llm:
         try:
-            got = llm_hints(product, steps, names, lang)
+            got = llm_hints(product, steps, names, lang, provider)
             hints.update({k: v for k, v in got.items() if k in hints and v})
             return hints, "llm"
         except Exception as e:  # noqa: BLE001 - без сети работаем на шаблонах

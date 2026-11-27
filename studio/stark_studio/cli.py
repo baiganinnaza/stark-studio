@@ -17,7 +17,7 @@ def main(argv=None):
     p.add_argument("step")
     p.add_argument("-o", "--out")
     p.add_argument("--up", default="Z", choices=["Z", "Y"])
-    p.add_argument("--llm", action="store_true", help="подсказки через Claude API (нужен ANTHROPIC_API_KEY)")
+    p.add_argument("--llm", action="store_true", help="подсказки через LLM (нужен ANTHROPIC_API_KEY или OPENROUTER_API_KEY)")
     g = sub.add_parser("sample", help="записать тестовую STEP-сборку")
     g.add_argument("out", nargs="?", default="gearbox_module.step")
     a = ap.parse_args(argv)

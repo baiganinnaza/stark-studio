@@ -18,7 +18,8 @@ def sample_step(tmp_path_factory):
 @pytest.fixture()
 def ws(tmp_path, monkeypatch):
     monkeypatch.setenv("STARK_WORKSPACE", str(tmp_path / "ws"))
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for k in ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENROUTER_API_KEY", "STARK_LLM_PROVIDER", "STARK_LLM_MODEL"):
+        monkeypatch.delenv(k, raising=False)
     return tmp_path
 
 
@@ -152,3 +153,39 @@ def test_nuts_before_bolts_and_separate_step(ws, tmp_path):
     nut_step = d["steps"][2]
     assert n[nut_step["parts"][0]] == "Гайка M6", titles
     assert nut_step["insertPath"][0][1] < 0  # гайка подводится снизу
+
+
+def test_openrouter_hints(proj, monkeypatch):
+    """Подсказки через OpenRouter: провайдер выбирается по ключу, в запрос уходят только названия."""
+    from stark_studio import hints as H
+
+    sent = {}
+
+    class Resp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def fake_urlopen(req, timeout=None):
+        body = json.loads(req.data)
+        sent.update(body=body, auth=req.headers.get("Authorization"), url=req.full_url)
+        payload = json.loads(body["messages"][0]["content"].split("\n\n", 1)[1])
+        answer = {s["key"]: "Подсказка OR" for s in payload}
+        return Resp(json.dumps({"choices": [{"message": {"content": json.dumps(answer, ensure_ascii=False)},
+                                             "finish_reason": "stop"}]}).encode())
+
+    monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
+    monkeypatch.setattr(H.urllib.request, "urlopen", fake_urlopen)
+    assert H.llm_provider() == "openrouter"
+    data, src = P.regenerate_hints(proj["id"], "en")
+    assert src == "llm"
+    assert set(data["hints"]["en"].values()) == {"Подсказка OR"}
+    assert sent["auth"] == "Bearer sk-or-test" and sent["url"] == H.OPENROUTER_URL
+    assert sent["body"]["model"] == H.DEFAULT_MODELS["openrouter"]
+    assert "STEP" not in sent["body"]["messages"][0]["content"]  # без геометрии и файла
+
+    monkeypatch.setenv("STARK_LLM_PROVIDER", "nope")
+    _, src = P.regenerate_hints(proj["id"], "en")
+    assert src.startswith("template")

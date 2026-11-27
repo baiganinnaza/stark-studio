@@ -6,3 +6,6 @@ services:
     volumes: ["./workspace:/data/projects"]
     environment:
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - OPENROUTER_API_KEY=${OPENROUTER_API_KEY:-}
+      - STARK_LLM_PROVIDER=${STARK_LLM_PROVIDER:-}
+      - STARK_LLM_MODEL=${STARK_LLM_MODEL:-}

@@ -26,8 +26,9 @@ samples/  тестовая сборка «Редукторный модуль» 
 6. **Веб-редактор**: 3D-вид с подсветкой текущего шага и анимацией установки, разлёт (explode),
    перетаскивание шагов, объединение/разделение, крепёж в отдельный шаг, инструмент,
    момент затяжки, проверки, подсказки ru/kk/en со счётчиком 80 символов.
-7. **Подсказки**: Claude API, если задан `ANTHROPIC_API_KEY` (в модель уходят только названия
-   деталей, инструмент и крепёж, без геометрии); без ключа работают шаблоны.
+7. **Подсказки**: LLM через Claude API (`ANTHROPIC_API_KEY`) или OpenRouter (`OPENROUTER_API_KEY`,
+   любая модель из каталога OpenRouter). В модель уходят только названия деталей, инструмент и
+   крепёж, без геометрии; без ключа работают шаблоны.
 8. **Экспорт `.stark`** с проверкой (все детали есть в модели, у каждого шага есть подсказка и т.д.).
 
 CAD-файл не покидает компьютер: сервер слушает только `127.0.0.1`, библиотеки 3D лежат локально.
@@ -63,13 +64,16 @@ stark-studio serve          # откройте http://127.0.0.1:8040
 ```bash
 stark-studio sample gearbox.step               # записать тестовую сборку
 stark-studio process gearbox.step -o out.stark # STEP → .stark
-stark-studio process my.step --up Y --llm      # Y вверх, подсказки через Claude
+stark-studio process my.step --up Y --llm      # Y вверх, подсказки через LLM
 ```
 
 Тесты: `cd studio && pytest`.
 
 Переменные окружения: `STARK_WORKSPACE` (где хранить проекты, по умолчанию `~/.stark-studio/projects`),
-`ANTHROPIC_API_KEY` (подсказки LLM), `STARK_LLM_MODEL` (по умолчанию `claude-opus-5-5`).
+`ANTHROPIC_API_KEY` или `OPENROUTER_API_KEY` (подсказки LLM), `STARK_LLM_PROVIDER` (`anthropic` |
+`openrouter`; по умолчанию выбирается по заданному ключу, Anthropic в приоритете), `STARK_LLM_MODEL`
+(по умолчанию `claude-opus-5-5` для Anthropic и `anthropic/claude-opus-5.5` для OpenRouter; для
+OpenRouter можно указать любую модель, например `openai/gpt-5` или `google/gemini-2.5-pro`).
 
 ## Ограничения v0 (что дальше)
 
