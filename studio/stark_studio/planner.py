@@ -123,6 +123,62 @@ def removable(world: CollisionWorld, pid: str, remaining: list[str], d: np.ndarr
     return dist
 
 
+GROUP_REVIEW = "узел: собрать заранее, ставится целиком"
+
+
+def _blocked(world: CollisionWorld, a: str, b: str, d: np.ndarray) -> bool:
+    """Мешает ли b детали a уйти по d (ребро a→b графа блокировки по направлению d)."""
+    return removable(world, a, [a, b], d) is None
+
+
+def free_group(world: CollisionWorld, remaining: list[str], dirs_for, up: np.ndarray
+               ) -> tuple[list[str], np.ndarray, dict[str, float]] | None:
+    """Наименьшая группа деталей, которая выходит по прямой целиком, когда по одной не выходит никто.
+
+    Граф блокировки по направлению d (Wilson & Latombe, 1994): ребро a→b, если b мешает a уйти по d.
+    Группа = a и всё, до чего из a можно дойти по рёбрам: снаружи её ничто не держит, значит она
+    выходит по d как одно целое. В сборке это узел, который собирают отдельно и ставят целиком
+    (например, стержни с зажимами, которые защёлкиваются в раму).
+    """
+    limit = max(2, len(remaining) // 2)  # больше половины оставшегося — это уже не узел, а основание
+    best = None
+    cache: dict[tuple, bool] = {}  # рёбра графа общие для всех стартовых деталей
+
+    def blocked(x, y, d):
+        k = (x, y, tuple(np.round(d, 3)))
+        if k not in cache:
+            cache[k] = _blocked(world, x, y, d)
+        return cache[k]
+
+    for p in remaining:
+        for d in dirs_for(p):
+            if d @ up < -0.99:
+                continue  # вниз сквозь стол узлы не вынимаем
+            group, frontier = {p}, [p]
+            while frontier and group is not None:
+                x = frontier.pop()
+                for y in remaining:
+                    if y not in group and blocked(x, y, d):
+                        group.add(y)
+                        frontier.append(y)
+                        if len(group) > limit:
+                            group = None
+                            break
+            if group is None or len(group) < 2:
+                continue
+            top = max(float(world.geoms[g].aabb[1] @ up) for g in group)
+            key = (len(group), -round(top, 1))
+            if best is None or key < best[0]:
+                best = (key, sorted(group), d)
+    if best is None:
+        return None
+    _, group, d = best
+    outside = [world.geoms[o] for o in remaining if o not in group]
+    dists = {g: _escape_distance(world.geoms[g], outside, d, 5.0) if outside else 5.0 for g in group}
+    dist = max(dists.values())
+    return group, d, {g: dist for g in group}
+
+
 def symmetry_axis(g: PartGeom) -> np.ndarray | None:
     """Ось вращательной симметрии (болт, гайка, шайба): главная ось инерции с «непохожим» моментом."""
     import trimesh
@@ -230,6 +286,17 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                 if dist is not None:
                     free[pid] = (-up, dist)
         if not free:
+            # по одной не выходит никто: ищем узел, который выходит целиком (граф блокировки)
+            grp = free_group(world, remaining, dirs_for, up)
+            if grp is not None:
+                members, d, dists = grp
+                rev = "интерференция в CAD" if any(p in interfering for p in members) else GROUP_REVIEW
+                result.removals.append(Removal(members, d, dists, review=rev))
+                result.removals[-1].per_part_dir = {p: d for p in members}  # type: ignore[attr-defined]
+                result.removals[-1].group = True  # type: ignore[attr-defined]
+                for p in members:
+                    remaining.remove(p)
+                continue
             top = max(remaining, key=lambda p: geoms[p].aabb[1] @ up)
             reason = "интерференция в CAD" if top in interfering else "не вынимается по прямой"
             result.removals.append(Removal([top], None, {top: 0.0}, review=reason))

@@ -155,6 +155,38 @@ def test_nuts_before_bolts_and_separate_step(ws, tmp_path):
     assert nut_step["insertPath"][0][1] < 0  # гайка подводится снизу
 
 
+def test_captured_part_goes_in_as_one_unit(ws, tmp_path):
+    """Вкладыш заперт внутри закрытой коробки: по одной ни одна деталь не выходит, а вместе выходят.
+    Планировщик находит узел по графу блокировки, а не вынимает деталь силой."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt, gp_Trsf
+    from stark_studio import samples as S
+    from stark_studio.planner import GROUP_REVIEW
+
+    box = BRepAlgoAPI_Cut(BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, 0), 40, 40, 20).Shape(),
+                          BRepPrimAPI_MakeBox(gp_Pnt(-15, -15, 5), 30, 30, 10).Shape()).Shape()
+    insert = BRepPrimAPI_MakeBox(gp_Pnt(-10, -10, 7), 20, 20, 6).Shape()
+    lid = BRepPrimAPI_MakeBox(gp_Pnt(-20, -20, 20), 40, 40, 4).Shape()
+    orig = S.build_shapes
+    S.build_shapes = lambda: [("Коробка", box, (0.6, 0.6, 0.6), [gp_Trsf()]),
+                              ("Вкладыш", insert, (0.9, 0.5, 0.1), [gp_Trsf()]),
+                              ("Крышка", lid, (0.2, 0.4, 0.8), [gp_Trsf()])]
+    try:
+        f = S.write_sample_step(tmp_path / "captured.step")
+    finally:
+        S.build_shapes = orig
+    d = P.create_project(f, "captured.step")
+    n = {p["id"]: p["name"] for p in d["parts"]}
+    titles = [s["title"] for s in d["steps"]]
+    assert len(d["steps"]) == 2, titles
+    unit, last = d["steps"]
+    assert sorted(n[p] for p in unit["parts"]) == ["Вкладыш", "Коробка"], titles
+    assert unit["review"] == GROUP_REVIEW and unit["title"].startswith("Установить узел:"), titles
+    assert [n[p] for p in last["parts"]] == ["Крышка"], titles
+    assert not any(s.get("review") == "не вынимается по прямой" for s in d["steps"]), titles
+
+
 def test_openrouter_hints(proj, monkeypatch):
     """Подсказки через OpenRouter: провайдер выбирается по ключу, в запрос уходят только названия."""
     from stark_studio import hints as H

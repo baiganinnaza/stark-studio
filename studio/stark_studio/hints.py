@@ -45,6 +45,8 @@ def template_hint(step: dict, names: dict[str, str], lang: str = "ru") -> str:
     n = base_name(names.get(step["parts"][0], ""))
     qty = len(step["parts"])
     q = f" ×{qty}" if qty > 1 else ""
+    if step.get("unit"):  # подсборка целиком: называем узел, а не первую его деталь
+        n, q = step["unit"], ""
     fast = step.get("fasteners", [])
     if lang == "en":
         t = f"Place: {n}{q}"
@@ -69,6 +71,7 @@ def _llm_payload(product: str, steps: list[dict], names: dict[str, str]) -> list
         out.append({
             "key": st["hintKey"],
             "parts": [names.get(p, p) for p in st["parts"]],
+            **({"assembly": st["unit"]} if st.get("unit") else {}),  # ставится целым узлом
             "fasteners": [{"name": f["name"], "qty": f["qty"], "torqueNm": f.get("torqueNm")} for f in st.get("fasteners", [])],
             "tool": st.get("tool") or None,
             "checks": st.get("checks") or [],

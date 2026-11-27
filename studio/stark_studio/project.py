@@ -15,8 +15,8 @@ from .cad_import import read_step
 from .classify import classify
 from .geometry import normalize, part_geoms, simplify_shapes
 from .hints import LANGS, generate_hints
+from .hierarchy import label_units, plan_hierarchical
 from .package import TRI_BUDGET, build_glb, build_stark, validate
-from .planner import plan
 from .steps import build_steps, renumber
 
 
@@ -49,9 +49,10 @@ def run_pipeline(step_path: Path, up_axis: str = "Z", tol: float = 0.15) -> tupl
     # дополнительные направления извлечения: оси самой детали
     local_dirs = {p.id: [norm[:3, :3] @ p.transform[:3, i] for i in range(3)] for p in asm.parts}
     t1 = time.time()
-    pr = plan(geoms, tags, local_dirs=local_dirs, tol=tol)
+    pr, units = plan_hierarchical(asm, geoms, tags, local_dirs, tol=tol)
     t2 = time.time()
     steps = build_steps(pr, names, tags)
+    label_units(steps, units, names)
 
     fastener_keys = {p.shape_key for p in asm.parts if "fastener" in tags[p.id]}
     meshes = simplify_shapes(asm, fastener_keys, TRI_BUDGET)

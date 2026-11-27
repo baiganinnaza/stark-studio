@@ -73,14 +73,19 @@ def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[st
             "review": g.review,
             "title": "",
         })
+        if getattr(g, "group", False):  # узел из разных деталей, найденный по графу блокировки
+            steps[-1]["unit"] = " + ".join(dict.fromkeys(base_name(names[p]) for p in g.part_ids))
     renumber(steps, names)
     return steps
 
 
 def default_title(step: dict, names: dict[str, str]) -> str:
-    n = base_name(names.get(step["parts"][0], step["parts"][0]))
-    qty = len(step["parts"])
-    t = f"Установить: {n}" + (f" ×{qty}" if qty > 1 else "")
+    if step.get("unit"):  # подсборка целиком (например, покупной сервопривод)
+        t = f"Установить узел: {step['unit']}"
+    else:
+        n = base_name(names.get(step["parts"][0], step["parts"][0]))
+        qty = len(step["parts"])
+        t = f"Установить: {n}" + (f" ×{qty}" if qty > 1 else "")
     for f in step.get("fasteners", []):
         t += f", закрепить {f['name']} ×{f['qty']}"
     return t

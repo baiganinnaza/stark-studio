@@ -47,6 +47,9 @@ class PartInstance:
     transform: np.ndarray  # 4x4, мм, координаты CAD
     color: tuple[float, float, float, float]
     path: list[str] = field(default_factory=list)  # подсборки сверху вниз
+    # id экземпляров компонентов сверху вниз (последний = сама деталь): различает две копии
+    # одной подсборки, у которых одинаковые имена в path
+    units: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -76,7 +79,25 @@ def fix_encoding(name: str) -> str:
         fixed = name.encode("latin-1").decode("utf-8")
         return fixed
     except (UnicodeEncodeError, UnicodeDecodeError):
+        pass
+    return _fix_cp866(name)
+
+
+def _fix_cp866(name: str) -> str:
+    """Русские имена в DOS-кодировке (cp866, бывает в SolidWorks): байты прочитаны как UTF-8 там, где
+    это получилось, и как Latin-1 в остальных местах ('¡¥§' вместо 'без'). Собираем байты обратно.
+    Меняем имя, только если в нём нет кириллицы, а после перекодировки получилось ≥3 русских букв и
+    никаких странных символов, чтобы не испортить нормальные имена вроде 'M6×20'."""
+    if re.search(r"[А-Яа-яЁё]", name) or sum(1 for c in name if ord(c) >= 0x80) < 3:
         return name
+    raw = b"".join(bytes([ord(c)]) if ord(c) < 256 else c.encode("utf-8") for c in name)
+    try:
+        cand = raw.decode("cp866")
+    except UnicodeDecodeError:
+        return name
+    if len(re.findall(r"[А-Яа-яЁё]", cand)) >= 3 and re.fullmatch(r"[\x20-\x7eА-Яа-яЁё№]*", cand):
+        return cand
+    return name
 
 
 def _label_color(ct, label: TDF_Label):
@@ -173,7 +194,8 @@ def read_step(path: str | Path) -> CadAssembly:
         shape_keys[entry] = key
         return key
 
-    def walk(label: TDF_Label, trsf: np.ndarray, path_names: list[str], inst_name: str, inst_color):
+    def walk(label: TDF_Label, trsf: np.ndarray, path_names: list[str], inst_name: str, inst_color,
+             units: list[str]):
         if st.IsAssembly_s(label):
             comps = TDF_LabelSequence()
             st.GetComponents_s(label, comps, False)
@@ -184,7 +206,10 @@ def read_step(path: str | Path) -> CadAssembly:
                 if st.GetReferredShape_s(comp, ref):
                     cname = _label_name(comp)
                     ccolor = _label_color(ct, comp) or inst_color
-                    walk(ref, trsf @ loc, path_names + [_label_name(label)], cname, ccolor)
+                    ce = TCollection_AsciiString()
+                    TDF_Tool.Entry_s(comp, ce)
+                    walk(ref, trsf @ loc, path_names + [_label_name(label)], cname, ccolor,
+                         units + [ce.ToCString()])
             return
         if not st.IsShape_s(label):
             return
@@ -192,7 +217,7 @@ def read_step(path: str | Path) -> CadAssembly:
         name = inst_name or _label_name(label) or key
         color = inst_color or shapes[key].color
         parts.append(PartInstance(id=f"P{len(parts) + 1:03d}", name=name, shape_key=key,
-                                  transform=trsf, color=color, path=path_names))
+                                  transform=trsf, color=color, path=path_names, units=units))
 
     free = TDF_LabelSequence()
     st.GetFreeShapes(free)
@@ -201,7 +226,7 @@ def read_step(path: str | Path) -> CadAssembly:
         lab = free.Value(i)
         if i == 1 and _label_name(lab):
             root_name = _label_name(lab)
-        walk(lab, np.eye(4), [], "", None)
+        walk(lab, np.eye(4), [], "", None, [])
 
     if not parts:
         raise ValueError("В STEP не найдено деталей")

@@ -203,7 +203,8 @@ function relabel() {
   state.steps.forEach((s, i) => {
     s.id = `S${String(i + 1).padStart(2, '0')}`;
     if (s.autoTitle !== false) {
-      let t = `Установить: ${baseName(n[s.parts[0]] || s.parts[0])}` + (s.parts.length > 1 ? ` ×${s.parts.length}` : '');
+      let t = s.unit ? `Установить узел: ${s.unit}`
+        : `Установить: ${baseName(n[s.parts[0]] || s.parts[0])}` + (s.parts.length > 1 ? ` ×${s.parts.length}` : '');
       for (const f of s.fasteners || []) t += `, закрепить ${f.name} ×${f.qty}`;
       s.title = t;
     }
