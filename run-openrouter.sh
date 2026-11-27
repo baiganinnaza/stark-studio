@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Запуск Stark Studio с подсказками через OpenRouter.
-# Первый раз спросит API-ключ (ввод скрыт) и сохранит его вне репозитория:
-#   ~/.config/stark-studio/openrouter.key  (права 600). Дальше ключ спрашивать не будет.
+# Первый раз спросит API-ключ (ввод скрыт) и запишет его в .env в корне проекта
+# (права 600, файл в .gitignore). Дальше ключ спрашивать не будет.
+# Сервер сам читает .env (stark_studio.cli.load_dotenv), значение ключа нигде не печатается.
 #
 #   ./run-openrouter.sh            запустить (порт 8040 или первый свободный дальше)
 #   ./run-openrouter.sh --reset    ввести ключ заново
@@ -13,7 +14,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STUDIO="$ROOT/studio"
 VENV="$STUDIO/.venv"
-KEY_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/stark-studio/openrouter.key"
+ENV_FILE="$ROOT/.env"
 
 # --- окружение Python ---
 if [ ! -x "$VENV/bin/stark-studio" ]; then
@@ -23,10 +24,11 @@ if [ ! -x "$VENV/bin/stark-studio" ]; then
 fi
 
 # --- ключ ---
-if [ "${1:-}" = "--reset" ]; then rm -f "$KEY_FILE"; fi
-
 KEY=""
-[ -f "$KEY_FILE" ] && KEY="$(tr -d '[:space:]' < "$KEY_FILE")"
+if [ "${1:-}" != "--reset" ] && [ -f "$ENV_FILE" ]; then
+  KEY="$(sed -n 's/^OPENROUTER_API_KEY=//p' "$ENV_FILE" | tail -n1 | tr -d "[:space:]\"'")"
+  case "$KEY" in your_*) KEY="" ;; esac   # значение-заглушка из .env.example
+fi
 
 check_key() {  # 0 = OpenRouter принял ключ, 1 = отверг, 2 = нет связи
   OR_KEY="$1" "$VENV/bin/python" -I - <<'PY'
@@ -57,10 +59,13 @@ while true; do
   esac
 done
 
-mkdir -p "$(dirname "$KEY_FILE")"
+# записать ключ в .env: остальные строки сохраняем, старый OPENROUTER_API_KEY заменяем
 umask 077
-printf '%s\n' "$KEY" > "$KEY_FILE"
-chmod 600 "$KEY_FILE"
+tmp="$(mktemp "$ROOT/.env.XXXXXX")"
+{ [ -f "$ENV_FILE" ] && grep -v '^OPENROUTER_API_KEY=' "$ENV_FILE" || true
+  printf 'OPENROUTER_API_KEY=%s\n' "$KEY"; } > "$tmp"
+mv "$tmp" "$ENV_FILE"
+chmod 600 "$ENV_FILE"
 
 # --- порт: заданный, иначе первый свободный начиная с 8040 ---
 free_port() {

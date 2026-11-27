@@ -4,10 +4,31 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import os
 from pathlib import Path
 
 
+def load_dotenv() -> None:
+    """Подхватить `.env` (из текущей папки и из корня репозитория) без python-dotenv.
+
+    Уже заданные переменные окружения не перезаписываются, пустые значения пропускаются.
+    Значения ключей нигде не печатаются.
+    """
+    for path in (Path.cwd() / ".env", Path(__file__).resolve().parents[2] / ".env"):
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            key, _, value = line.removeprefix("export ").partition("=")
+            key, value = key.strip(), value.strip().strip("\"'")
+            if key and value and key not in os.environ:
+                os.environ[key] = value
+
+
 def main(argv=None):
+    load_dotenv()
     ap = argparse.ArgumentParser(prog="stark-studio", description="CAD (STEP) → шаги сборки → пакет .stark")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="запустить веб-редактор")

@@ -8,3 +8,8 @@ workspace/
 *.stark
 !samples/*.stark
 samples/open/
+
+# секреты: реальные ключи только в .env, в репозитории лежит .env.example
+.env
+.env.*
+!.env.example
