@@ -68,6 +68,8 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
     private boolean realtimeTs;
     private final AtomicBoolean busy = new AtomicBoolean();
     private volatile boolean running;
+    private volatile long lastFrameMs;
+    private int generation, reopens;
     volatile float[] anchorNdc;             // от рендерера, только для ar.json
     private byte[] luma, scratch;
     private Marker.Detection lastDet;           // для слежения (ректификация по прошлым точкам)
@@ -131,7 +133,6 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
 
     // ---------- камера ----------
 
-    @SuppressWarnings("MissingPermission")      // разрешение проверяет MainActivity
     void start(boolean useGyro) {
         if (running) {
             setGyro(useGyro);
@@ -145,6 +146,19 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
         thread.start();
         cam = new Handler(thread.getLooper());
         setGyro(useGyro);
+        lastFrameMs = SystemClock.uptimeMillis();
+        cam.post(this::open);
+    }
+
+    /**
+     * Открыть камеру (поток камеры). Камеру может забрать система (голосовой ассистент Rokid умеет
+     * «смотреть»): тогда приходит onDisconnected/onError, и мы переоткрываем её, пока режим включён.
+     */
+    @SuppressWarnings("MissingPermission")      // разрешение проверяет MainActivity
+    private void open() {
+        if (!running || device != null) return;
+        final int gen = ++generation;
+        lastFrameMs = SystemClock.uptimeMillis();
         CameraManager cm = (CameraManager) ctx.getSystemService(Context.CAMERA_SERVICE);
         try {
             String id = pickCamera(cm);
@@ -161,39 +175,84 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
             cm.openCamera(id, new CameraDevice.StateCallback() {
                 @Override
                 public void onOpened(CameraDevice d) {
-                    if (!running) {
+                    if (!running || gen != generation) {
                         d.close();
                         return;
                     }
                     device = d;
-                    startSession(d, distOff);
+                    startSession(d, distOff, gen);
                 }
 
                 @Override
                 public void onDisconnected(CameraDevice d) {
                     d.close();
-                    device = null;
+                    if (gen == generation) retry("камеру забрало другое приложение");
                 }
 
                 @Override
                 public void onError(CameraDevice d, int error) {
                     d.close();
-                    device = null;
-                    fail("Камера занята другим приложением (код " + error + ")");
+                    if (gen == generation) retry("ошибка камеры " + error);
                 }
             }, cam);
+        } catch (SecurityException e) {
+            fail("Нет доступа к камере");
         } catch (Exception e) {
             Log.e(TAG, "camera", e);
-            fail("Камера недоступна: " + e.getMessage());
+            retry("камера недоступна: " + e.getMessage());
         }
     }
 
+    /** Закрыть камеру и открыть заново через 1,5 с (поток камеры). */
+    private void retry(String why) {
+        Log.w(TAG, "переподключение: " + why);
+        closeCamera();
+        reopens++;
+        try {
+            info.put("reopens", reopens).put("lastReopen", why);
+        } catch (Exception ignored) {
+        }
+        writeDebug();
+        if (running && cam != null) cam.postDelayed(this::open, 1500);
+    }
+
+    /** Кадров нет дольше 2 с: камеру держит кто-то другой или она переподключается. */
+    boolean cameraIdle() {
+        return running && SystemClock.uptimeMillis() - lastFrameMs > 2000;
+    }
+
+    /** Сторож (зовёт MainActivity): камера «открыта», но кадров нет 4 с — перезапустить. */
+    void checkStalled() {
+        Handler h = cam;
+        if (running && h != null && SystemClock.uptimeMillis() - lastFrameMs > 4000) {
+            lastFrameMs = SystemClock.uptimeMillis();
+            h.post(() -> retry("нет кадров 4 с"));
+        }
+    }
+
+    private void closeCamera() {
+        generation++;
+        try {
+            if (session != null) session.close();
+        } catch (RuntimeException ignored) {
+        }
+        session = null;
+        if (device != null) device.close();
+        device = null;
+        if (reader != null) reader.close();
+        reader = null;
+    }
+
     @SuppressWarnings("deprecation")            // createCaptureSession(List) совместим с API 26
-    private void startSession(CameraDevice d, boolean distOff) {
+    private void startSession(CameraDevice d, boolean distOff, int gen) {
         try {
             d.createCaptureSession(Collections.singletonList(reader.getSurface()), new CameraCaptureSession.StateCallback() {
                 @Override
                 public void onConfigured(CameraCaptureSession s) {
+                    if (gen != generation) {
+                        s.close();
+                        return;
+                    }
                     session = s;
                     try {
                         CaptureRequest.Builder b = d.createCaptureRequest(CameraDevice.TEMPLATE_PREVIEW);
@@ -203,17 +262,17 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
                             b.set(CaptureRequest.DISTORTION_CORRECTION_MODE, CaptureRequest.DISTORTION_CORRECTION_MODE_OFF);
                         s.setRepeatingRequest(b.build(), null, cam);
                     } catch (CameraAccessException | IllegalStateException e) {
-                        fail("Камера занята: " + e.getMessage());
+                        retry("камера занята: " + e.getMessage());
                     }
                 }
 
                 @Override
                 public void onConfigureFailed(CameraCaptureSession s) {
-                    fail("Камера не запустилась");
+                    if (gen == generation) retry("сессия камеры не настроилась");
                 }
             }, cam);
         } catch (CameraAccessException | IllegalStateException e) {
-            fail("Камера занята: " + e.getMessage());
+            retry("камера занята: " + e.getMessage());
         }
     }
 
@@ -316,8 +375,14 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
     }
 
     private void onImage(ImageReader r) {
-        Image img = r.acquireLatestImage();
+        Image img;
+        try {
+            img = r.acquireLatestImage();
+        } catch (IllegalStateException e) {
+            return;                 // reader уже закрыт при переподключении
+        }
         if (img == null) return;
+        lastFrameMs = SystemClock.uptimeMillis();
         if (!running || !busy.compareAndSet(false, true)) {
             img.close();
             return;
@@ -441,15 +506,14 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
     void stop() {
         running = false;
         setGyro(false);
-        try {
-            if (session != null) session.close();
-        } catch (RuntimeException ignored) {
+        Handler h = cam;
+        if (h != null && thread != null && Thread.currentThread() != thread) {
+            h.removeCallbacksAndMessages(null);
+            h.post(this::closeCamera);          // камеру закрываем в её потоке
+        } else {
+            closeCamera();
         }
-        session = null;
-        if (device != null) device.close();
-        device = null;
-        if (reader != null) reader.close();
-        reader = null;
+        cam = null;
         if (thread != null) thread.quitSafely();
         thread = null;
         pose = null;

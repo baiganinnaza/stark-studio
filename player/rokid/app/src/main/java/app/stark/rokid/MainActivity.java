@@ -96,6 +96,7 @@ public class MainActivity extends Activity {
     private final Runnable arTick = new Runnable() {
         @Override
         public void run() {
+            tracker.checkStalled();
             updateArHint();
             if (resumed) ui.postDelayed(this, AR_TICK_MS);
         }
@@ -574,6 +575,7 @@ public class MainActivity extends Activity {
         String msg = "";
         if (model3d && anchored) {
             if (!tracker.isRunning()) msg = cameraDenied ? "Нет доступа к камере · модель перед глазами" : "";
+            else if (tracker.cameraIdle()) msg = "Камера занята системой — переподключаюсь…";
             else if (tracker.secondsSinceSeen() > 1f) msg = "Посмотрите на лист с QR-кодом";
             else msg = offscreenHint(renderer.anchorNdc);
             tracker.anchorNdc = renderer.anchorNdc;
