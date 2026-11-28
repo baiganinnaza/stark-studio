@@ -1,3 +1,9 @@
+# Stark Player
+
+* [`rokid/`](rokid/) — **Stark для Rokid Glasses**: нативное Android-приложение, пакеты приходят
+  из Studio по USB-кабелю. Сборка: `rokid/build.sh`.
+* XREAL (ниже) — план.
+
 # Stark Player (Unity, XREAL Air 2 Ultra + Beam Pro)
 
 Здесь будет Unity-проект плеера (Unity 6000.0 LTS, URP, XREAL SDK 3.1).

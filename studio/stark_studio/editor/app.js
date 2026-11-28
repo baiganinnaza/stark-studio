@@ -422,7 +422,9 @@ $('glassesBtn').onclick = () => guarded(async () => {
   }
   try {
     const r = await api(`/api/projects/${state.project.id}/glasses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serial }) });
-    setStatus(`Открыто на очках ${r.model || r.serial}: ${state.project.name}, ${Math.round(r.size / 1024)} КБ` + (r.warnings.length ? `. Предупреждения: ${r.warnings.join('; ')}` : ''), 'ok');
+    const where = r.model || r.serial, warn = r.warnings.length ? `. Предупреждения: ${r.warnings.join('; ')}` : '';
+    if (r.opened) setStatus(`Открыто на очках ${where}: ${state.project.name}, ${Math.round(r.size / 1024)} КБ` + warn, 'ok');
+    else setStatus(`Пакет на очках ${where}, но Stark его пока не открыл: откройте Stark на очках, он подхватит пакет сам` + warn);
   } catch (e) {
     if (e.body?.errors) { setStatus('Пакет не собран: ' + e.body.errors.join('; '), 'err'); return; }
     throw e;

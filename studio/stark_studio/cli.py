@@ -44,9 +44,8 @@ def main(argv=None):
     gl = sub.add_parser("glasses", help="очки Rokid по USB: devices | install | send")
     gsub = gl.add_subparsers(dest="gcmd", required=True)
     gsub.add_parser("devices", help="подключённые очки и версия Stark на них")
-    gi = gsub.add_parser("install", help="поставить Stark Player на очки")
+    gi = gsub.add_parser("install", help="поставить Stark Player через adb (если прошивка разрешает)")
     gi.add_argument("apk", nargs="?", help="по умолчанию свежий APK из player/rokid/dist/")
-    gi.add_argument("--replace", action="store_true", help="удалить старую сборку с другой подписью")
     gs = gsub.add_parser("send", help="отправить пакет на очки и открыть его")
     gs.add_argument("target", help="файл .stark или id проекта Studio")
     for x in (gi, gs):
@@ -89,8 +88,8 @@ def _glasses(a) -> int:
             for d in devs:
                 print(f"{d['serial']}\t{d['state']}\t{d['model'] or '?'}\tStark: {d['app'] or 'не установлен'}")
         elif a.gcmd == "install":
-            r = D.install_app(Path(a.apk) if a.apk else None, a.serial, a.replace)
-            print(f"Stark {r['app']} установлен на {r['model'] or r['serial']}")
+            r = D.install_app(Path(a.apk) if a.apk else None, a.serial)
+            print(f"Stark установлен на {r['model'] or r['serial']}: откройте его на очках")
         elif a.gcmd == "send":
             t = Path(a.target)
             if t.suffix == ".stark" and t.is_file():
@@ -105,7 +104,12 @@ def _glasses(a) -> int:
                     return 1
                 name = a.target
             r = D.send_package(blob, name, a.serial)
-            print(f"Отправлено на {r['model'] or r['serial']}: {r['file']} ({r['size'] // 1024} КБ, {r['pushSec']} с)")
+            where = r["model"] or r["serial"]
+            print(f"Отправлено на {where}: {r['file']} ({r['size'] // 1024} КБ, {r['pushSec']} с)")
+            if r["opened"]:
+                print("Открыто на очках.")
+            else:
+                print("Пакет на очках, но Stark его пока не открыл: откройте Stark на очках, он подхватит пакет сам.")
     except (D.DeviceError, FileNotFoundError, ValueError) as e:
         print(e, file=sys.stderr)
         return 1

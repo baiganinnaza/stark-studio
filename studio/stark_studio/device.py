@@ -1,26 +1,37 @@
-"""Очки Rokid по USB-кабелю: поиск adb, список устройств, установка Stark Player, отправка пакета.
+"""Очки Rokid по USB-кабелю: поиск adb, список устройств, отправка пакета в Stark Player.
 
-Передача идёт только по кабелю через ADB (отладка по USB на очках): пакет `.stark` кладётся
-в папку приложения `Android/data/app.stark.rokid/files/inbox/`, затем приложение открывается
-intent'ом с именем файла и его sha256. Сеть и Wi‑Fi очков не нужны, сервер Studio остаётся
-на 127.0.0.1 (NDA). Приложение ставится на очки заранее (`stark-studio glasses install`).
+Передача только по кабелю через ADB (отладка по USB на очках), сеть и Wi‑Fi очков не нужны,
+сервер Studio остаётся на 127.0.0.1 (NDA). Прошивка Rokid Glasses (YodaOS-Sprite) через adb
+разрешает только файловые операции: `am`, `pm`, `dumpsys` и `adb install` запрещены. Поэтому
+протокол файловый:
+
+1. пакет пишется в `Android/data/app.stark.rokid/files/inbox/<имя>.stark` (через `.part` + `mv`);
+2. рядом пишется сигнал `inbox/current.json` {file, sha256, sentAt};
+3. открытое приложение раз в секунду проверяет сигнал, открывает пакет, сверяет sha256
+   и отвечает в `files/status.json` (loadedSha или error) — Studio ждёт этот ответ.
+
+Приложение ставится на очки заранее, официальным путём через телефон (см. player/rokid/README.md);
+`install_app` пробует `adb install` для устройств, где он разрешён (Rokid Station, телефоны).
 """
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
 import tempfile
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 APP_ID = "app.stark.rokid"
-ACTIVITY = f"{APP_ID}/.MainActivity"
-ACTION_OPEN = f"{APP_ID}.OPEN_PACKAGE"
-INBOX = f"/sdcard/Android/data/{APP_ID}/files/inbox"
+FILES = f"/sdcard/Android/data/{APP_ID}/files"
+INBOX = f"{FILES}/inbox"
+STATUS = f"{FILES}/status.json"
 REPO = Path(__file__).resolve().parents[2]
+CONFIRM_SEC = 12
 
 
 class DeviceError(RuntimeError):
@@ -57,30 +68,25 @@ def _run(args: list[str], serial: str | None = None, timeout: float = 60) -> str
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise DeviceError(f"adb не ответил за {int(timeout)} с ({' '.join(args[:2])}). Переподключите кабель.")
+        raise DeviceError(f"Очки не ответили за {int(timeout)} с. Проверьте кабель и что очки не уснули.")
     out = (r.stdout or "") + (r.stderr or "")
     if r.returncode != 0:
-        raise DeviceError(f"adb {' '.join(args[:2])}: {out.strip() or 'ошибка ' + str(r.returncode)}")
+        raise DeviceError(f"adb {args[0]}: {out.strip() or 'ошибка ' + str(r.returncode)}")
     return out
 
 
-def _shell(serial: str, *args: str, timeout: float = 30) -> str:
-    return _run(["shell", *args], serial, timeout)
+def _shell(serial: str, cmd: str, timeout: float = 30) -> str:
+    """Команда оболочки на очках; пути у нас без пробелов и кавычек, имена файлов проверены."""
+    return _run(["shell", cmd], serial, timeout)
 
 
-def _am_start(serial: str, *args: str) -> str:
-    """am start возвращает код 0 даже при ошибке, поэтому смотрим на текст ответа."""
-    out = _shell(serial, "am", "start", *args, timeout=30)
-    if "Error" in out or "Exception" in out:
-        raise DeviceError(f"Stark на очках не запустился: {out.strip()}")
-    return out
-
-
-def app_version(serial: str) -> str | None:
-    """Версия Stark Player на очках или None, если приложение не установлено."""
-    out = _shell(serial, "dumpsys", "package", APP_ID)
-    m = re.search(r"versionName=(\S+)", out)
-    return m.group(1) if m else None
+def read_status(serial: str) -> dict | None:
+    """Ответ Stark Player (files/status.json) или None, если приложение ещё ни разу не запускалось."""
+    out = _shell(serial, f"cat {STATUS} 2>/dev/null; true")
+    try:
+        return json.loads(out) if out.strip() else None
+    except ValueError:
+        return None      # приложение как раз переписывает файл
 
 
 def list_devices() -> list[dict]:
@@ -95,7 +101,8 @@ def list_devices() -> list[dict]:
              "product": info.get("product", ""), "app": None}
         if d["state"] == "device":
             try:
-                d["app"] = app_version(d["serial"])
+                st = read_status(d["serial"])
+                d["app"] = st.get("app") if st else None
             except DeviceError:
                 pass
         devs.append(d)
@@ -129,25 +136,29 @@ def default_apk() -> Path | None:
     return apks[-1] if apks else None
 
 
-def install_app(apk: Path | None = None, serial: str | None = None, replace: bool = False) -> dict:
-    """Поставить Stark Player на очки. replace=True удаляет старую версию с другой подписью."""
+INSTALL_HELP = ("Прошивка Rokid Glasses не разрешает ставить приложения через adb. "
+                "Установите APK через приложение Rokid на телефоне (см. player/rokid/README.md), "
+                "затем откройте Stark на очках один раз.")
+
+
+def install_app(apk: Path | None = None, serial: str | None = None) -> dict:
+    """Поставить Stark Player через `adb install` (работает там, где прошивка это разрешает)."""
     apk = Path(apk) if apk else default_apk()
     if not apk or not apk.is_file():
         raise DeviceError("Нет APK плеера. Соберите его: player/rokid/build.sh")
     dev = pick_device(serial)
     try:
-        out = _run(["install", "-r", str(apk)], dev["serial"], timeout=180)
+        out = _run(["install", "-r", str(apk)], dev["serial"], timeout=120)
     except DeviceError as e:
-        if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" not in str(e):
-            raise
-        if not replace:
-            raise DeviceError("На очках стоит Stark с другой подписью (старая сборка). "
-                              "Удалите её: stark-studio glasses install --replace (прогресс сборки на очках сбросится).")
-        _run(["uninstall", APP_ID], dev["serial"], timeout=60)
-        out = _run(["install", str(apk)], dev["serial"], timeout=180)
+        msg = str(e)
+        if "not allow" in msg or "closed" in msg or "не ответили" in msg:
+            raise DeviceError(INSTALL_HELP)
+        if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in msg:
+            raise DeviceError("На устройстве стоит Stark с другой подписью: удалите его и повторите установку.")
+        raise
     if "Success" not in out:
         raise DeviceError(f"Установка не удалась: {out.strip()}")
-    return {"serial": dev["serial"], "model": dev["model"], "apk": str(apk), "app": app_version(dev["serial"])}
+    return {"serial": dev["serial"], "model": dev["model"], "apk": str(apk)}
 
 
 def _file_name(name: str) -> str:
@@ -155,24 +166,57 @@ def _file_name(name: str) -> str:
     return (s[:60] or "package") + ".stark"
 
 
-def send_package(blob: bytes, name: str, serial: str | None = None) -> dict:
-    """Отправить пакет .stark на очки по кабелю и открыть его в Stark Player."""
+def _has_app_dir(serial: str) -> bool:
+    return "yes" in _shell(serial, f"[ -d {FILES} ] && echo yes; true")
+
+
+def _launch(serial: str) -> None:
+    """Вывести Stark на передний план (monkey разрешён прошивкой, am — нет). Ошибки не критичны."""
+    try:
+        _shell(serial, f"monkey -p {APP_ID} -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1; true", timeout=20)
+    except DeviceError:
+        pass
+
+
+def _push_atomic(serial: str, data: bytes, remote: str) -> None:
+    with tempfile.TemporaryDirectory() as d:
+        local = Path(d) / "upload"
+        local.write_bytes(data)
+        _run(["push", str(local), remote + ".part"], serial, timeout=300)
+    _shell(serial, f"mv -f {remote}.part {remote}")   # приложение не увидит недописанный файл
+
+
+def send_package(blob: bytes, name: str, serial: str | None = None, confirm_sec: float = CONFIRM_SEC) -> dict:
+    """Отправить пакет .stark на очки по кабелю; ждать, пока Stark Player его откроет."""
     dev = pick_device(serial)
     sid = dev["serial"]
-    if not dev["app"]:
-        raise DeviceError("На очках нет приложения Stark. Установите его: stark-studio glasses install")
+    if not _has_app_dir(sid):
+        _launch(sid)            # установлен, но ни разу не открыт: первый запуск создаст папку
+        for _ in range(8):
+            time.sleep(0.5)
+            if _has_app_dir(sid):
+                break
+        else:
+            raise DeviceError("На очках нет Stark или он ещё ни разу не открывался. " + INSTALL_HELP)
     fname = _file_name(name)
     sha = hashlib.sha256(blob).hexdigest()
-    # первый запуск создаёт папку приложения во внешней памяти: без неё Android 11+ не даст писать
-    _am_start(sid, "-W", "-n", ACTIVITY)
-    _shell(sid, "mkdir", "-p", INBOX)
-    with tempfile.TemporaryDirectory() as d:
-        local = Path(d) / fname
-        local.write_bytes(blob)
-        t0 = time.time()
-        _run(["push", str(local), f"{INBOX}/{fname}.part"], sid, timeout=300)
-    # переименование атомарно: приложение не увидит недописанный файл
-    _shell(sid, "mv", "-f", f"{INBOX}/{fname}.part", f"{INBOX}/{fname}")
-    _am_start(sid, "-n", ACTIVITY, "-a", ACTION_OPEN, "--es", "file", fname, "--es", "sha256", sha)
+    t0 = time.time()
+    _shell(sid, f"mkdir -p {INBOX}")
+    _push_atomic(sid, blob, f"{INBOX}/{fname}")
+    signal = {"file": fname, "sha256": sha, "sentAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+              "studio": "stark-studio 0.1"}
+    _push_atomic(sid, json.dumps(signal).encode(), f"{INBOX}/current.json")
+    push_sec = round(time.time() - t0, 2)
+    _launch(sid)
+
+    opened, deadline = False, time.time() + confirm_sec
+    while time.time() < deadline:
+        st = read_status(sid) or {}
+        if st.get("loadedSha") == sha:
+            opened = True
+            break
+        if st.get("requestSha") == sha and st.get("error"):
+            raise DeviceError(f"Очки не открыли пакет: {st['error']}")
+        time.sleep(0.5)
     return {"serial": sid, "model": dev["model"], "file": fname, "sha256": sha, "size": len(blob),
-            "pushSec": round(time.time() - t0, 2)}
+            "pushSec": push_sec, "opened": opened}

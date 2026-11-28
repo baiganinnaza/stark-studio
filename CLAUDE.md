@@ -9,7 +9,7 @@ Make commits before a new function, deep changes in algorithm and structure.
 ```
 studio/   Stark Studio: Python package `stark_studio` (OpenCascade + FastAPI + three.js editor)
 spec/     stark-format-v1.md: the .stark format, the contract between Studio and Player
-player/   placeholder for the Unity player (README only)
+player/   rokid/: Android app for Rokid Glasses (Java, no deps, GLES2); Unity/XREAL placeholder
 samples/  gearbox_module.step / .stark test assembly; fetch_open_samples.sh pulls 3rd-party STEPs into samples/open/ (gitignored)
 ```
 
@@ -19,12 +19,24 @@ All run from `studio/`. A venv already exists at `studio/.venv`.
 
 ```bash
 .venv/bin/pip install -e ".[dev]"          # install (Python 3.11+)
-.venv/bin/pytest -q                        # all tests (~7 s, 10 tests)
+.venv/bin/pytest -q                        # all tests (~15 s, 15 tests)
 .venv/bin/pytest -q -k nuts                # single test
 .venv/bin/stark-studio serve               # editor at http://127.0.0.1:8040
 .venv/bin/stark-studio process X.step -o out.stark [--up Y] [--llm]
 .venv/bin/stark-studio sample gearbox.step # regenerate the test assembly
+.venv/bin/stark-studio glasses devices|send <id|x.stark>   # Rokid Glasses over USB (adb)
+../player/rokid/build.sh                   # Rokid APK: JVM tests + dist/stark-rokid-<ver>.apk
 ```
+
+## Rokid Glasses (`device.py`, `player/rokid/`)
+
+The firmware (YodaOS-Sprite, Android 12, user build) blocks `am`, `pm`, `cmd`, `dumpsys`, `input`
+and `adb install` ("not allow package install!") over adb; only file ops and `monkey` work. So the
+transfer is file-based: push `files/inbox/<name>.stark` and then `inbox/current.json` {file, sha256}
+(each via `.part` + `mv`); the open app polls the signal and answers in `files/status.json`
+(`loadedSha` / `error`). The APK is installed once via Rokid's phone app. Don't add commands that
+need `am`/`pm`. The app is plain Java (`android.builtInKotlin=false`); `core/` stays free of Android
+UI classes so it runs in JVM tests against `samples/gearbox_module.stark`.
 
 Docker: `docker compose up --build` from the repo root (workspace mounted at `./workspace`).
 

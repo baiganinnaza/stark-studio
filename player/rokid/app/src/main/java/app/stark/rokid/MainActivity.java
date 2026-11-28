@@ -1,0 +1,505 @@
+package app.stark.rokid;
+
+import android.app.Activity;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.opengl.GLSurfaceView;
+import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.text.SpannableStringBuilder;
+import android.text.Spanned;
+import android.text.style.ForegroundColorSpan;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.util.TypedValue;
+import android.view.Gravity;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.WindowManager;
+import android.widget.FrameLayout;
+import android.widget.LinearLayout;
+import android.widget.TextView;
+
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import app.stark.rokid.core.StarkPackage;
+import app.stark.rokid.core.StepText;
+import app.stark.rokid.core.TouchGesture;
+
+/**
+ * Stark для Rokid Glasses: пошаговая сборка по пакету .stark из Stark Studio.
+ *
+ * Управление тачпадом на дужке: свайп вперёд/назад = следующий/предыдущий шаг, касание = пункты
+ * проверки и повтор анимации, долгое или двойное касание = меню, «назад» дважды = выход.
+ * Пакеты приходят по USB-кабелю (см. {@link PackageStore}), сеть не используется.
+ */
+public class MainActivity extends Activity {
+    static final String TAG = "Stark";
+    static final int WHITE = Color.WHITE, CYAN = 0xFF22C8F5, ORANGE = 0xFFFF8C1F, YELLOW = 0xFFFFD54A, GRAY = 0xFF9AA3B2;
+    static final long POLL_MS = 800, LONG_PRESS_MS = 650, DOUBLE_BACK_MS = 2000;
+
+    enum Mode { WAITING, LOADING, STEP, DONE, MENU }
+    enum Action { NEXT, PREV, OK, MENU, BACK }
+
+    private PackageStore store;
+    private ModelRenderer renderer;
+    private GLSurfaceView glView;
+    private LinearLayout hud;
+    private TextView header, hint, details, review, checks, overlay, banner;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final TouchGesture touch = new TouchGesture();
+
+    private StarkPackage pkg;
+    private PackageStore.Source source;
+    private Mode mode = Mode.WAITING, beforeMenu = Mode.WAITING;
+    private int step, menuIndex, screenW, screenH;
+    private boolean showChecks, reversed, show3d;
+    private String lang, requestSha, lastError;
+    private long okDownAt, lastBackAt, animStart;
+    private boolean okLongFired, resumed;
+    private int keySwipeFwd, keySwipeBack, keyDoubleTap;
+    private final List<Runnable> menuActions = new ArrayList<>();
+
+    private final Runnable poll = new Runnable() {
+        @Override
+        public void run() {
+            PackageStore.Source s = store.pollSignal();
+            if (s != null && (pkg == null || s.sha256 == null || !s.sha256.equalsIgnoreCase(pkg.sha256))) load(s, true);
+            if (resumed) ui.postDelayed(this, POLL_MS);
+        }
+    };
+    private final Runnable hideBanner = () -> banner.setVisibility(View.GONE);
+
+    @Override
+    protected void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        store = new PackageStore(this);
+        reversed = store.flag("reversed", false);
+        show3d = store.flag("show3d", true);
+        lang = store.lang();
+        // коды тачпада Rokid (YodaOS-Sprite): F13/F14/PROG3 в Generic.kl
+        keySwipeFwd = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_SWIPE_FORWARD");
+        keySwipeBack = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_SWIPE_BACK");
+        keyDoubleTap = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_DOUBLE_TAP");
+        buildUi();
+
+        PackageStore.Source fromStudio = store.pollSignal();
+        PackageStore.Source last = store.last();
+        // новый пакет из Studio, пришедший пока приложение было закрыто, важнее прошлого
+        if (fromStudio != null && !fromStudio.sha256.equalsIgnoreCase(store.handledSignal())) load(fromStudio, true);
+        else if (last != null) load(last, false);
+        else if (fromStudio != null) load(fromStudio, true);
+        else render();
+    }
+
+    // ---------- интерфейс ----------
+
+    private void buildUi() {
+        DisplayMetrics dm = getResources().getDisplayMetrics();
+        screenW = dm.widthPixels;
+        screenH = dm.heightPixels;
+        float base = Math.min(screenW, screenH);
+        int pad = Math.round(base * 0.04f);
+
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        renderer = new ModelRenderer();
+        glView = new GLSurfaceView(this);
+        glView.setEGLContextClientVersion(2);
+        glView.setEGLConfigChooser(8, 8, 8, 8, 16, 0);
+        glView.setPreserveEGLContextOnPause(true);
+        glView.setRenderer(renderer);
+        root.addView(glView, new FrameLayout.LayoutParams(-1, -1));
+
+        hud = new LinearLayout(this);
+        hud.setOrientation(LinearLayout.VERTICAL);
+        hud.setPadding(pad, pad / 2, pad, pad);
+        header = text(base * 0.046f, CYAN, false);
+        hint = text(base * 0.070f, WHITE, true);
+        details = text(base * 0.050f, ORANGE, false);
+        review = text(base * 0.046f, YELLOW, false);
+        checks = text(base * 0.048f, WHITE, false);
+        for (TextView t : new TextView[] {header, hint, details, review, checks}) hud.addView(t);
+        root.addView(hud, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
+        hud.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> renderer.setInsets(0, show3d ? b - t : 0));
+
+        overlay = text(base * 0.062f, WHITE, false);
+        overlay.setGravity(Gravity.CENTER);
+        overlay.setPadding(pad, pad, pad, pad);
+        root.addView(overlay, new FrameLayout.LayoutParams(-1, -1));
+
+        banner = text(base * 0.046f, WHITE, false);
+        banner.setGravity(Gravity.CENTER);
+        banner.setBackgroundColor(0xCC0B2530);
+        banner.setPadding(pad, pad / 3, pad, pad / 3);
+        banner.setVisibility(View.GONE);
+        root.addView(banner, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
+        setContentView(root);
+    }
+
+    private TextView text(float px, int color, boolean bold) {
+        TextView t = new TextView(this);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, px);
+        t.setTextColor(color);
+        t.setTypeface(Typeface.create("sans-serif-condensed", bold ? Typeface.BOLD : Typeface.NORMAL));
+        t.setLineSpacing(0, 1.05f);
+        return t;
+    }
+
+    private void say(String msg) {
+        banner.setText(msg);
+        banner.setVisibility(View.VISIBLE);
+        ui.removeCallbacks(hideBanner);
+        ui.postDelayed(hideBanner, 3500);
+    }
+
+    /** Перерисовать HUD и 3D-схему под текущий режим. */
+    private void render() {
+        boolean model3d = show3d && pkg != null && (mode == Mode.STEP || mode == Mode.DONE || (mode == Mode.MENU && beforeMenu != Mode.WAITING));
+        glView.setVisibility(model3d ? View.VISIBLE : View.INVISIBLE);
+        hud.setVisibility(mode == Mode.STEP || (mode == Mode.MENU && beforeMenu == Mode.STEP) ? View.VISIBLE : View.GONE);
+        hud.setGravity(show3d ? Gravity.BOTTOM : Gravity.CENTER_VERTICAL);
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) hud.getLayoutParams();
+        if (lp.height != (show3d ? -2 : -1)) {
+            lp.height = show3d ? -2 : -1;
+            hud.setLayoutParams(lp);
+        }
+        overlay.setBackgroundColor(mode == Mode.MENU ? 0xE6000000 : Color.TRANSPARENT);
+        overlay.setVisibility(mode == Mode.STEP ? View.GONE : View.VISIBLE);
+
+        switch (mode) {
+            case WAITING:
+                overlay.setText(waitingText());
+                break;
+            case LOADING:
+                overlay.setText("Загрузка…");
+                break;
+            case DONE:
+                overlay.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+                overlay.setText("Сборка завершена\n" + "Все " + StepText.steps(pkg.steps.size()) + " выполнены\n\nкасание — начать сначала");
+                break;
+            case MENU:
+                overlay.setGravity(Gravity.CENTER);
+                overlay.setText(menuText());
+                break;
+            default:
+                break;
+        }
+        if (mode == Mode.WAITING || mode == Mode.LOADING) overlay.setGravity(Gravity.CENTER);
+        if (mode == Mode.STEP) {
+            StarkPackage.Step st = pkg.steps.get(step);
+            String name = pkg.productName == null || pkg.productName.isEmpty() ? "" : "  ·  " + pkg.productName;
+            header.setText(StepText.header(step, pkg.steps.size()) + name + (source != null && source.isSample() ? "  ·  Образец" : ""));
+            hint.setText(pkg.hint(st, lang));
+            setOrHide(details, StepText.details(st));
+            setOrHide(review, StepText.review(st));
+            setOrHide(checks, showChecks ? StepText.checks(st) : "");
+        }
+        updateFrame();
+    }
+
+    private static void setOrHide(TextView t, String s) {
+        t.setText(s);
+        t.setVisibility(s.isEmpty() ? View.GONE : View.VISIBLE);
+    }
+
+    private String waitingText() {
+        String err = lastError != null ? "\n\n" + lastError : "";
+        return "Stark\n\nПодключите очки кабелем к ПК\nи нажмите «На очки» в Stark Studio\n\nдолгое касание — меню (образец)" + err;
+    }
+
+    private void updateFrame() {
+        if (pkg == null) {
+            renderer.setFrame(null);
+            return;
+        }
+        Map<String, Integer> status = new HashMap<>();
+        Map<String, float[][]> paths = new HashMap<>();
+        boolean done = mode == Mode.DONE || (mode == Mode.MENU && beforeMenu == Mode.DONE);
+        for (int i = 0; i < pkg.steps.size(); i++) {
+            StarkPackage.Step st = pkg.steps.get(i);
+            for (String id : st.parts) status.put(id, done ? ModelRenderer.FULL : i < step ? ModelRenderer.DONE : i == step ? ModelRenderer.CURRENT : ModelRenderer.HIDDEN);
+            for (StarkPackage.Fastener f : st.fasteners)
+                for (String id : f.partIds) status.put(id, done ? ModelRenderer.FULL : i < step ? ModelRenderer.DONE : i == step ? ModelRenderer.FASTENER : ModelRenderer.HIDDEN);
+            if (i == step && !done) for (String id : StarkPackage.stepParts(st)) paths.put(id, StarkPackage.pathOf(st, id));
+        }
+        renderer.setFrame(new ModelRenderer.Frame(pkg.model, status, paths, animStart));
+    }
+
+    // ---------- загрузка пакетов ----------
+
+    private void load(PackageStore.Source s, boolean fromStudio) {
+        requestSha = s.sha256;
+        if (pkg == null) {
+            mode = Mode.LOADING;
+            render();
+        } else if (fromStudio) {
+            say("Получаю пакет из Studio…");
+        }
+        io.execute(() -> {
+            try {
+                StarkPackage p = store.open(s);
+                ui.post(() -> onLoaded(s, p, fromStudio));
+            } catch (Exception e) {
+                Log.w(TAG, "пакет не открылся", e);
+                String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                ui.post(() -> onLoadFailed(s, msg, fromStudio));
+            }
+        });
+    }
+
+    private void onLoaded(PackageStore.Source s, StarkPackage p, boolean fromStudio) {
+        pkg = p;
+        source = s;
+        lastError = null;
+        store.opened(s, p);
+        if (fromStudio) store.setHandledSignal(s.sha256);
+        if (!p.hintLanguages().contains(lang)) lang = p.hintLanguages().get(0);
+        step = Math.min(store.step(p.sha256), p.steps.size() - 1);
+        showChecks = false;
+        animStart = System.currentTimeMillis();
+        mode = Mode.STEP;
+        render();
+        writeStatus(null);
+        if (fromStudio) say("Открыт: " + p.productName + " (" + StepText.steps(p.steps.size()) + ")");
+    }
+
+    private void onLoadFailed(PackageStore.Source s, String msg, boolean fromStudio) {
+        if (fromStudio) store.setHandledSignal(s.sha256);
+        lastError = (fromStudio ? "Пакет из Studio отклонён: " : "Пакет не открылся: ") + msg;
+        writeStatus(lastError);
+        if (pkg == null) {
+            mode = Mode.WAITING;
+            render();
+        } else {
+            say(lastError);
+        }
+    }
+
+    private void writeStatus(String error) {
+        StarkPackage p = pkg;
+        int st = step;
+        String sha = requestSha;
+        int w = screenW, h = screenH;
+        io.execute(() -> store.writeStatus(p, sha, st, error, w, h));
+    }
+
+    // ---------- шаги ----------
+
+    private void goStep(int i) {
+        step = i;
+        showChecks = false;
+        animStart = System.currentTimeMillis();
+        mode = Mode.STEP;
+        store.setStep(pkg.sha256, step);
+        render();
+        writeStatus(null);
+    }
+
+    private void act(Action a) {
+        switch (mode) {
+            case MENU:
+                if (a == Action.NEXT) menuIndex = (menuIndex + 1) % menuActions.size();
+                else if (a == Action.PREV) menuIndex = (menuIndex + menuActions.size() - 1) % menuActions.size();
+                else if (a == Action.OK) {
+                    Runnable r = menuActions.get(menuIndex);
+                    mode = beforeMenu;
+                    r.run();
+                    if (mode == Mode.MENU) return;
+                } else mode = beforeMenu;
+                render();
+                return;
+            case STEP:
+                if (a == Action.NEXT) {
+                    if (step + 1 < pkg.steps.size()) goStep(step + 1);
+                    else {
+                        mode = Mode.DONE;
+                        render();
+                    }
+                } else if (a == Action.PREV) {
+                    if (step > 0) goStep(step - 1);
+                    else say("Это первый шаг");
+                } else if (a == Action.OK) {
+                    showChecks = !showChecks && !pkg.steps.get(step).checks.isEmpty();
+                    animStart = System.currentTimeMillis();
+                    render();
+                } else if (a == Action.MENU) openMenu();
+                else backOrExit();
+                return;
+            case DONE:
+                if (a == Action.OK) goStep(0);
+                else if (a == Action.PREV) goStep(pkg.steps.size() - 1);
+                else if (a == Action.NEXT) say("Это последний шаг");
+                else if (a == Action.MENU) openMenu();
+                else backOrExit();
+                return;
+            default:
+                if (a == Action.MENU || a == Action.OK) openMenu();
+                else if (a == Action.BACK) backOrExit();
+        }
+    }
+
+    private void backOrExit() {
+        long now = SystemClock.uptimeMillis();
+        if (now - lastBackAt < DOUBLE_BACK_MS) {
+            finish();
+            return;
+        }
+        lastBackAt = now;
+        say("Ещё раз «назад» — выход\nМеню — долгое касание");
+    }
+
+    // ---------- меню ----------
+
+    private final List<String> menuLabels = new ArrayList<>();
+
+    private void openMenu() {
+        beforeMenu = mode;
+        mode = Mode.MENU;
+        menuIndex = 0;
+        menuLabels.clear();
+        menuActions.clear();
+        if (pkg != null) {
+            item("Продолжить", () -> { });
+            item("Начать сборку сначала", () -> goStep(0));
+            List<String> langs = pkg.hintLanguages();
+            if (langs.size() > 1) item("Подсказки: " + lang, () -> {
+                lang = langs.get((langs.indexOf(lang) + 1) % langs.size());
+                store.setLang(lang);
+                render();
+            });
+        }
+        item("Свайп: " + (reversed ? "обратный" : "обычный"), () -> {
+            reversed = !reversed;
+            store.setFlag("reversed", reversed);
+            say(reversed ? "Свайп назад = следующий шаг" : "Свайп вперёд = следующий шаг");
+        });
+        item("3D-схема: " + (show3d ? "вкл" : "выкл"), () -> {
+            show3d = !show3d;
+            store.setFlag("show3d", show3d);
+            render();
+        });
+        if (source == null || !source.isSample()) item("Открыть образец", () -> load(new PackageStore.Source(null, null), false));
+        item("Выход", this::finish);
+        render();
+    }
+
+    private void item(String label, Runnable r) {
+        menuLabels.add(label);
+        menuActions.add(r);
+    }
+
+    private CharSequence menuText() {
+        SpannableStringBuilder b = new SpannableStringBuilder();
+        for (int i = 0; i < menuLabels.size(); i++) {
+            int start = b.length();
+            b.append(i == menuIndex ? "›  " : "    ").append(menuLabels.get(i)).append("    \n");
+            if (i == menuIndex) b.setSpan(new ForegroundColorSpan(CYAN), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        int start = b.length();
+        b.append("\nсвайп — выбор · касание — ОК · назад — закрыть");
+        b.setSpan(new ForegroundColorSpan(GRAY), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    // ---------- ввод ----------
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent e) {
+        int code = e.getKeyCode();
+        boolean down = e.getAction() == KeyEvent.ACTION_DOWN, first = down && e.getRepeatCount() == 0;
+        if (isOk(code)) {           // касание: короткое = ОК, долгое = меню
+            if (first) {
+                okDownAt = e.getEventTime();
+                okLongFired = false;
+            } else if (down && !okLongFired && e.getEventTime() - okDownAt >= LONG_PRESS_MS) {
+                okLongFired = true;
+                act(Action.MENU);
+            } else if (!down && !okLongFired) {
+                act(Action.OK);
+            }
+            return true;
+        }
+        Action a = null;
+        boolean swipe = false;
+        if (code == keySwipeFwd && code != KeyEvent.KEYCODE_UNKNOWN || code == KeyEvent.KEYCODE_DPAD_RIGHT || code == KeyEvent.KEYCODE_DPAD_DOWN) {
+            a = Action.NEXT;
+            swipe = true;
+        } else if (code == keySwipeBack && code != KeyEvent.KEYCODE_UNKNOWN || code == KeyEvent.KEYCODE_DPAD_LEFT || code == KeyEvent.KEYCODE_DPAD_UP) {
+            a = Action.PREV;
+            swipe = true;
+        } else if (code == KeyEvent.KEYCODE_PAGE_DOWN || code == KeyEvent.KEYCODE_MEDIA_NEXT) a = Action.NEXT;
+        else if (code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) a = Action.PREV;
+        else if (code == KeyEvent.KEYCODE_MENU || (code == keyDoubleTap && code != KeyEvent.KEYCODE_UNKNOWN)) a = Action.MENU;
+        else if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
+            if (!down) act(Action.BACK);    // «назад» по отпусканию, как в системе
+            return true;
+        }
+        if (a == null) {
+            if (first) Log.i(TAG, "клавиша без действия: " + KeyEvent.keyCodeToString(code));
+            return super.dispatchKeyEvent(e);
+        }
+        if (first) {
+            if (swipe && reversed && mode != Mode.MENU) a = a == Action.NEXT ? Action.PREV : Action.NEXT;
+            act(a);
+        }
+        return true;
+    }
+
+    private static boolean isOk(int code) {
+        return code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_DPAD_CENTER
+                || code == KeyEvent.KEYCODE_NUMPAD_ENTER || code == KeyEvent.KEYCODE_SPACE;
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent e) {     // экран телефона / Rokid Station / эмулятор
+        if (e.getActionMasked() == MotionEvent.ACTION_DOWN) touch.down(e.getX(), e.getY(), e.getEventTime());
+        else if (e.getActionMasked() == MotionEvent.ACTION_UP) {
+            TouchGesture.Action g = touch.up(e.getX(), e.getY(), e.getEventTime(), Math.min(screenW, screenH) * 0.12f);
+            if (g == TouchGesture.Action.NEXT) act(Action.NEXT);
+            else if (g == TouchGesture.Action.PREV) act(Action.PREV);
+            else if (g == TouchGesture.Action.TAP) act(Action.OK);
+            else if (g == TouchGesture.Action.LONG) act(Action.MENU);
+        }
+        return true;
+    }
+
+    // ---------- жизненный цикл ----------
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        glView.onResume();
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY | View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
+        ui.removeCallbacks(poll);
+        ui.postDelayed(poll, POLL_MS);
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        ui.removeCallbacks(poll);
+        glView.onPause();
+        super.onPause();
+    }
+
+    @Override
+    protected void onDestroy() {
+        io.shutdown();
+        super.onDestroy();
+    }
+}

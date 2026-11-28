@@ -6,7 +6,7 @@
 ```
 studio/   Stark Studio: Python + OpenCascade + веб-редактор (этот MVP)
 spec/     формат пакета .stark (контракт между Studio и плеером)
-player/   Stark Player: Unity для XREAL Air 2 Ultra + Beam Pro (впереди)
+player/   Stark Player: rokid/ — приложение для Rokid Glasses (пакеты по USB-кабелю); Unity для XREAL (впереди)
 samples/  тестовая сборка «Редукторный модуль» (STEP) и готовый .stark
 ```
 
@@ -73,6 +73,15 @@ stark-studio process my.step --up Y --llm      # Y вверх, подсказк�
 
 Тесты: `cd studio && pytest`.
 
+На очки Rokid Glasses по USB-кабелю (приложение Stark ставится заранее, см.
+[`player/rokid/README.md`](player/rokid/README.md)):
+
+```bash
+player/rokid/build.sh                          # собрать APK плеера
+stark-studio glasses devices                   # очки и версия Stark на них
+stark-studio glasses send <id проекта | x.stark>   # или кнопка «На очки» в редакторе
+```
+
 Переменные окружения: `STARK_WORKSPACE` (где хранить проекты, по умолчанию `~/.stark-studio/projects`),
 `ANTHROPIC_API_KEY` или `OPENROUTER_API_KEY` (подсказки LLM), `STARK_LLM_PROVIDER` (`anthropic` |
 `openrouter`; по умолчанию выбирается по заданному ключу, Anthropic в приоритете), `STARK_LLM_MODEL`
@@ -85,4 +94,4 @@ OpenRouter можно указать любую модель, например `
   при установке не моделируются: такие шаги помечаются «проверить».
 * Устойчивость оценивается по касаниям, без физики и захвата (v1: подходы вроде ASAP/AssembleX).
 * Внутренний порядок узла («собрать заранее») пока не планируется: инженер видит его как один шаг.
-* Импорт GLB, QR-ссылка для загрузки на очки, отчёт пилота: следующие этапы.
+* Импорт GLB, отчёт пилота: следующие этапы.
