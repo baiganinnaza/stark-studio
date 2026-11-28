@@ -335,7 +335,7 @@ function showStats() {
 async function openProject(data, keepSel = false) {
   state.project = data; state.steps = structuredClone(data.steps); state.hints = structuredClone(data.hints);
   state.dirty = false; $('saveBtn').disabled = true;
-  for (const id of ['hintsBtn', 'replanBtn', 'exportBtn']) $(id).disabled = false;
+  for (const id of ['hintsBtn', 'replanBtn', 'exportBtn', 'glassesBtn']) $(id).disabled = false;
   $('emptyState').hidden = true;
   if (!keepSel) state.sel = 0;
   await loadModel(data.id);
@@ -405,6 +405,29 @@ $('exportBtn').onclick = () => guarded(async () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   setStatus(`Пакет .stark сохранён` + (v.warnings.length ? `. Предупреждения: ${v.warnings.join('; ')}` : ''), 'ok');
 }, 'Упаковка .stark…');
+
+$('glassesBtn').onclick = () => guarded(async () => {
+  if (state.dirty) await save();
+  const g = await api('/api/glasses');
+  if (g.error) { setStatus(g.error, 'err'); return; }
+  const ready = g.devices.filter((d) => d.state === 'device');
+  if (!g.devices.length) { setStatus('Очки не найдены: подключите их кабелем USB и включите отладку по USB', 'err'); return; }
+  if (!ready.length) { setStatus('Подтвердите «Разрешить отладку по USB» на очках и нажмите ещё раз', 'err'); return; }
+  let serial = ready[0].serial;
+  if (ready.length > 1) {
+    const list = ready.map((d, i) => `${i + 1}. ${d.model || d.serial}`).join('\n');
+    const n = parseInt(prompt(`Подключено несколько устройств:\n${list}\nНомер:`, '1'), 10);
+    if (!(n >= 1 && n <= ready.length)) return;
+    serial = ready[n - 1].serial;
+  }
+  try {
+    const r = await api(`/api/projects/${state.project.id}/glasses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serial }) });
+    setStatus(`Открыто на очках ${r.model || r.serial}: ${state.project.name}, ${Math.round(r.size / 1024)} КБ` + (r.warnings.length ? `. Предупреждения: ${r.warnings.join('; ')}` : ''), 'ok');
+  } catch (e) {
+    if (e.body?.errors) { setStatus('Пакет не собран: ' + e.body.errors.join('; '), 'err'); return; }
+    throw e;
+  }
+}, 'Отправка на очки…');
 
 $('prevBtn').onclick = () => select(state.sel - 1);
 $('nextBtn').onclick = () => select(state.sel + 1);

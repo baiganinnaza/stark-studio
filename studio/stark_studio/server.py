@@ -9,6 +9,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+from . import device as D
 from . import project as P
 from .samples import write_sample_step
 
@@ -117,6 +118,33 @@ def export(pid: str):
     fname = f"{pid}.stark"
     return Response(blob, media_type="application/zip",
                     headers={"Content-Disposition": f'attachment; filename="{fname}"', "X-Stark-Warnings": str(len(warnings))})
+
+
+@app.get("/api/glasses")
+def glasses():
+    """Очки, подключённые по USB (через adb)."""
+    try:
+        return {"adb": D.find_adb(), "devices": D.list_devices(), "error": None}
+    except D.DeviceError as e:
+        return {"adb": D.find_adb(), "devices": [], "error": str(e)}
+
+
+class GlassesRequest(BaseModel):
+    serial: str | None = None
+
+
+@app.post("/api/projects/{pid}/glasses")
+def to_glasses(pid: str, body: GlassesRequest):
+    """Собрать .stark и отправить на очки по кабелю."""
+    _get(pid)
+    blob, errors, warnings = P.export(pid)
+    if blob is None:
+        return JSONResponse({"errors": errors, "warnings": warnings}, status_code=422)
+    try:
+        r = D.send_package(blob, pid, body.serial)
+    except D.DeviceError as e:
+        raise HTTPException(409, str(e))
+    return {**r, "warnings": warnings}
 
 
 app.mount("/", StaticFiles(directory=EDITOR_DIR, html=True), name="editor")

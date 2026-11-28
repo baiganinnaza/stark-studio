@@ -1,4 +1,4 @@
-"""Командная строка: stark-studio serve | process | sample."""
+"""Командная строка: stark-studio serve | process | sample | glasses."""
 from __future__ import annotations
 
 import argparse
@@ -41,6 +41,16 @@ def main(argv=None):
     p.add_argument("--llm", action="store_true", help="подсказки через LLM (нужен ANTHROPIC_API_KEY или OPENROUTER_API_KEY)")
     g = sub.add_parser("sample", help="записать тестовую STEP-сборку")
     g.add_argument("out", nargs="?", default="gearbox_module.step")
+    gl = sub.add_parser("glasses", help="очки Rokid по USB: devices | install | send")
+    gsub = gl.add_subparsers(dest="gcmd", required=True)
+    gsub.add_parser("devices", help="подключённые очки и версия Stark на них")
+    gi = gsub.add_parser("install", help="поставить Stark Player на очки")
+    gi.add_argument("apk", nargs="?", help="по умолчанию свежий APK из player/rokid/dist/")
+    gi.add_argument("--replace", action="store_true", help="удалить старую сборку с другой подписью")
+    gs = gsub.add_parser("send", help="отправить пакет на очки и открыть его")
+    gs.add_argument("target", help="файл .stark или id проекта Studio")
+    for x in (gi, gs):
+        x.add_argument("-s", "--serial", help="если подключено несколько устройств")
     a = ap.parse_args(argv)
 
     if a.cmd == "serve":
@@ -50,6 +60,8 @@ def main(argv=None):
     elif a.cmd == "sample":
         from .samples import write_sample_step
         print(write_sample_step(a.out))
+    elif a.cmd == "glasses":
+        sys.exit(_glasses(a))
     elif a.cmd == "process":
         from . import project as P
         data = P.create_project(Path(a.step), Path(a.step).name, a.up)
@@ -65,6 +77,39 @@ def main(argv=None):
         out = Path(a.out or Path(a.step).with_suffix(".stark").name)
         out.write_bytes(blob)
         print(json.dumps({"out": str(out), **{k: data["stats"][k] for k in ("parts", "steps", "triangles", "review")}}, ensure_ascii=False))
+
+
+def _glasses(a) -> int:
+    from . import device as D
+    try:
+        if a.gcmd == "devices":
+            devs = D.list_devices()
+            if not devs:
+                print("Очки не найдены: подключите кабель и включите отладку по USB.")
+            for d in devs:
+                print(f"{d['serial']}\t{d['state']}\t{d['model'] or '?'}\tStark: {d['app'] or 'не установлен'}")
+        elif a.gcmd == "install":
+            r = D.install_app(Path(a.apk) if a.apk else None, a.serial, a.replace)
+            print(f"Stark {r['app']} установлен на {r['model'] or r['serial']}")
+        elif a.gcmd == "send":
+            t = Path(a.target)
+            if t.suffix == ".stark" and t.is_file():
+                blob, name = t.read_bytes(), t.stem
+            else:
+                from . import project as P
+                blob, errors, warnings = P.export(a.target)
+                for w in warnings:
+                    print("предупреждение:", w, file=sys.stderr)
+                if errors:
+                    print("\n".join(errors), file=sys.stderr)
+                    return 1
+                name = a.target
+            r = D.send_package(blob, name, a.serial)
+            print(f"Отправлено на {r['model'] or r['serial']}: {r['file']} ({r['size'] // 1024} КБ, {r['pushSec']} с)")
+    except (D.DeviceError, FileNotFoundError, ValueError) as e:
+        print(e, file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
