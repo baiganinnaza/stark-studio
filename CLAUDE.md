@@ -1,0 +1,114 @@
+# CLAUDE.md
+
+Stark: AR assembly instructions. An engineer loads a CAD assembly (STEP) into **Stark Studio**, gets
+step-by-step assembly instructions, edits them, and exports a `.stark` package. **Stark Player**
+(Unity, XREAL glasses) shows it as a 3D model on the workbench. Only Studio exists so far.
+
+Make commits before a new function, deep changes in algorithm and structure.
+
+```
+studio/   Stark Studio: Python package `stark_studio` (OpenCascade + FastAPI + three.js editor)
+spec/     stark-format-v1.md: the .stark format, the contract between Studio and Player
+player/   placeholder for the Unity player (README only)
+samples/  gearbox_module.step / .stark test assembly; fetch_open_samples.sh pulls 3rd-party STEPs into samples/open/ (gitignored)
+```
+
+## Commands
+
+All run from `studio/`. A venv already exists at `studio/.venv`.
+
+```bash
+.venv/bin/pip install -e ".[dev]"          # install (Python 3.11+)
+.venv/bin/pytest -q                        # all tests (~7 s, 10 tests)
+.venv/bin/pytest -q -k nuts                # single test
+.venv/bin/stark-studio serve               # editor at http://127.0.0.1:8040
+.venv/bin/stark-studio process X.step -o out.stark [--up Y] [--llm]
+.venv/bin/stark-studio sample gearbox.step # regenerate the test assembly
+```
+
+Docker: `docker compose up --build` from the repo root (workspace mounted at `./workspace`).
+
+Secrets: real keys live only in the git-ignored `.env` at the repo root (template: `.env.example`; `./run-openrouter.sh` creates it). `stark_studio.cli.load_dotenv` reads it at startup. `.claude/settings.json` denies reading `.env*` and dumping env vars: never print, log or echo a key.
+
+Env: `STARK_WORKSPACE` (projects dir, default `~/.stark-studio/projects`), `ANTHROPIC_API_KEY`
+or `OPENROUTER_API_KEY` (LLM hints; templates are used without a key), `STARK_LLM_PROVIDER`
+(`anthropic` | `openrouter`, default: by which key is set, Anthropic first), `STARK_LLM_MODEL`
+(default `claude-opus-5-5` / `anthropic/claude-opus-5.5` on OpenRouter). OpenRouter is called via
+stdlib `urllib` (OpenAI-compatible chat completions), no extra dependency.
+
+There is no linter/formatter config; match the surrounding style.
+
+## Pipeline (`project.run_pipeline`)
+
+```
+cad_import.read_step      STEP -> CadAssembly (XCAF tree, names, colors, transforms; identical parts share a shape_key)
+geometry.normalize        -> Z up, mm, XY centered, sitting on z=0 (--up Y rotates first)
+geometry.part_geoms       world-space meshes per part for collision
+classify.classify         tags: "fastener" by name regex (ru/en/DIN/ISO/M6) or small elongated shape; shafts/rods never fasteners
+planner.plan              assembly-by-disassembly with FCL collisions -> PlanResult.removals
+steps.build_steps         reverse removals -> steps.json steps; fasteners attach to the part they hold
+geometry.simplify_shapes  decimate to TRI_BUDGET (200k), fasteners harder
+package.build_glb         one glTF node per part, node name = partId
+hints.generate_hints      <=80-char hints ru/kk/en; LLM (Anthropic or OpenRouter) or templates
+```
+
+`server.py` (FastAPI, `/api/projects/...`) and `cli.py` are thin wrappers over `project.py`.
+Projects are stored as `<workspace>/<id>/{source.step, model.glb, project.json}`; `project.json` is
+written atomically via a `.tmp` file. `replan` discards the engineer's step edits.
+
+### Planner rules (planner.py), the core and most-tuned logic
+
+- Loop: find parts removable in a straight line without collision, pick by rules, remove, repeat.
+  Directions: fastener symmetry axis first, then ±X/±Y/+Z, the part's own local axes, and **−Z last**
+  (down through the table is allowed only for fasteners, e.g. nuts, or as a fallback).
+- Priority: fasteners first (nuts before bolts, since threads aren't modeled), parts whose removal
+  keeps the rest connected in the contact graph (nothing "floats"), enclosing parts (housings)
+  after their contents, then top-most and small parts.
+- Pairs that already overlap in the CAD model are recorded as `interferences`, ignored for collision,
+  and the step gets `review` set. Parts that can't come out in a straight line are force-removed
+  with `review: "не вынимается по прямой"`.
+- Collision tolerance `tol=0.15` mm (meshes are shrunk); sample parts have 0.2 mm hole clearance.
+
+## Coordinate systems (easy to get wrong)
+
+- Internally (planner, geometry): **mm, Z up**.
+- `.stark` / glTF: **meters, Y up**. Conversion is `geometry.Z_UP_TO_Y_UP` (x, y, z) -> (x, z, −y),
+  plus ×0.001 (`package.TO_GLTF`, `steps.R_GLTF`).
+- Insert paths are offsets from the final position in glTF scene coordinates; the last point is
+  always `[0, 0, 0]`; minimum length `MIN_INSERT_MM = 40` so the animation is visible.
+
+## The .stark format is a contract
+
+`spec/stark-format-v1.md` is the source of truth for the Player. When changing `package.py` or
+`steps.py` output, update the spec too; a breaking change means a new `formatVersion`. Invariants
+enforced by `package.validate` before export: every part has a glTF node and appears in exactly one
+step (in `parts` or `fasteners[].partIds`), and every step has a `ru` hint. `hintKey` is stable and
+independent of step id/order so hints survive reordering.
+
+## Editor
+
+`studio/stark_studio/editor/`: plain ES modules, no build step, no npm. three.js and addons are
+vendored under `editor/vendor/` (served locally on purpose; don't switch to a CDN). Editor
+state lives in `app.js` (`state.steps`, `state.hints`); saves go to `PUT /api/projects/{id}/steps`.
+New editor files must be covered by `[tool.setuptools.package-data]` in `pyproject.toml`.
+
+## Constraints
+
+- **NDA / privacy:** customer CAD never leaves the machine. The server binds to `127.0.0.1` by
+  default (Docker publishes only on `127.0.0.1`). The LLM gets only product/part names, tools and
+  fasteners, never geometry or the file. Keep it that way.
+- Fast: the 17-part sample plans in under 1 s; the open AS1 / NEMA17 samples in ~1 s.
+- `cad_import.fix_encoding` repairs mojibake in Cyrillic part names; tests rely on Cyrillic names.
+
+## Conventions
+
+- Docstrings, comments, user-facing strings, the README and the spec are in **Russian**; keep new ones
+  in Russian. Hint languages are `ru`, `kk`, `en` (`hints.LANGS`).
+- `from __future__ import annotations`, dataclasses, numpy arrays; project data is plain dicts / JSON
+  (camelCase keys, matching the spec).
+- Tests are end-to-end in `studio/tests/test_pipeline.py`: they build the sample STEP, run the real
+  pipeline into a temp `STARK_WORKSPACE`, and check physical order (base → bearing → shaft → gear →
+  housing → brackets with M4 bolts → cover with M6 bolts → handwheel). When you change planner
+  behavior, add a small synthetic STEP case like `test_nuts_before_bolts_and_separate_step`.
+- To check the planner on real-world data, run `samples/fetch_open_samples.sh` (from the repo
+  root) and `stark-studio process` on the files in `samples/open/`. Expected results are in the README.

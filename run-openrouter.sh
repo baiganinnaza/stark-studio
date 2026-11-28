@@ -17,10 +17,27 @@ VENV="$STUDIO/.venv"
 ENV_FILE="$ROOT/.env"
 
 # --- окружение Python ---
-if [ ! -x "$VENV/bin/stark-studio" ]; then
-  echo "Ставлю Stark Studio в $VENV ..."
-  [ -d "$VENV" ] || python3 -m venv "$VENV"
-  "$VENV/bin/pip" install -q -e "$STUDIO[dev]"
+# .venv может быть собран другим Python (например, 3.13 в песочнице VS Code, а здесь 3.14):
+# тогда пакет не импортируется. В этом случае берём/создаём отдельный .venv-host под этот Python.
+venv_ok() { (cd / && "$1/bin/python" -c "import stark_studio" >/dev/null 2>&1); }
+
+if ! venv_ok "$VENV"; then
+  VENV="$STUDIO/.venv-host"
+  if ! venv_ok "$VENV"; then
+    PY=""
+    for c in python3.13 python3.12 python3.11 python3; do   # 3.13: под него есть колёса OpenCascade
+      command -v "$c" >/dev/null 2>&1 && { PY="$c"; break; }
+    done
+    [ -n "$PY" ] || { echo "Не найден python3 (нужен 3.11+)."; exit 1; }
+    echo "Собираю окружение $VENV ($($PY --version)) — первый раз это несколько минут ..."
+    rm -rf "$VENV"
+    "$PY" -m venv "$VENV"
+    if ! "$VENV/bin/pip" install -q -e "$STUDIO[dev]"; then
+      echo "Не удалось поставить зависимости под $($PY --version)."
+      echo "Для OpenCascade/FCL нужны готовые колёса: попробуйте Python 3.13 (sudo dnf install python3.13)."
+      rm -rf "$VENV"; exit 1
+    fi
+  fi
 fi
 
 # --- ключ ---
