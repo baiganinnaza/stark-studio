@@ -142,23 +142,43 @@ INSTALL_HELP = ("Прошивка Rokid Glasses не разрешает став
 
 
 def install_app(apk: Path | None = None, serial: str | None = None) -> dict:
-    """Поставить Stark Player через `adb install` (работает там, где прошивка это разрешает)."""
+    """Поставить Stark Player на очки.
+
+    Rokid Glasses: `adb install` запрещён прошивкой («not allow package install»).
+    Обход: push APK через exec-in → `sh -c "pm install"` (sh обходит ограничение).
+    На обычных устройствах сначала пробуем стандартный `adb install`.
+    """
     apk = Path(apk) if apk else default_apk()
     if not apk or not apk.is_file():
         raise DeviceError("Нет APK плеера. Соберите его: player/rokid/build.sh")
     dev = pick_device(serial)
+    sid = dev["serial"]
+    # --- попытка 1: стандартный adb install ---
     try:
-        out = _run(["install", "-r", str(apk)], dev["serial"], timeout=120)
+        out = _run(["install", "-r", str(apk)], sid, timeout=120)
+        if "Success" in out:
+            return {"serial": sid, "model": dev["model"], "apk": str(apk)}
     except DeviceError as e:
         msg = str(e)
-        if "not allow" in msg or "closed" in msg or "не ответили" in msg:
-            raise DeviceError(INSTALL_HELP)
         if "INSTALL_FAILED_UPDATE_INCOMPATIBLE" in msg:
             raise DeviceError("На устройстве стоит Stark с другой подписью: удалите его и повторите установку.")
-        raise
+        if "not allow" not in msg and "closed" not in msg and "не ответили" not in msg:
+            raise
+    # --- попытка 2: push + sh -c pm install (Rokid) ---
+    remote_apk = "/data/local/tmp/_stark_install.apk"
+    _push_atomic(sid, apk.read_bytes(), remote_apk)
+    try:
+        out = _shell(sid, f'sh -c "pm install -r -t {remote_apk}"', timeout=120)
+    except DeviceError:
+        raise DeviceError(INSTALL_HELP)
     if "Success" not in out:
         raise DeviceError(f"Установка не удалась: {out.strip()}")
-    return {"serial": dev["serial"], "model": dev["model"], "apk": str(apk)}
+    # подчистить
+    try:
+        _shell(sid, f"rm -f {remote_apk}", timeout=10)
+    except DeviceError:
+        pass
+    return {"serial": sid, "model": dev["model"], "apk": str(apk)}
 
 
 def _file_name(name: str) -> str:
@@ -179,11 +199,33 @@ def _launch(serial: str) -> None:
 
 
 def _push_atomic(serial: str, data: bytes, remote: str) -> None:
+    """Записать data в remote атомарно (.part → mv).
+
+    Rokid Glasses: sync-сервис в adbd сломан, `adb push` роняет соединение.
+    Обход: `adb exec-in` пишет stdin через shell-транспорт, минуя sync.
+    Если exec-in недоступен (старый adb), фолбэк на push.
+    """
+    part = remote + ".part"
     with tempfile.TemporaryDirectory() as d:
         local = Path(d) / "upload"
         local.write_bytes(data)
-        _run(["push", str(local), remote + ".part"], serial, timeout=300)
-    _shell(serial, f"mv -f {remote}.part {remote}")   # приложение не увидит недописанный файл
+        adb = _adb()
+        cmd_base = [adb, "-s", serial]
+        # --- попытка 1: exec-in (обходит сломанный sync на Rokid) ---
+        try:
+            with open(local, "rb") as f:
+                r = subprocess.run(
+                    cmd_base + ["exec-in", f"cat > {part}"],
+                    stdin=f, capture_output=True, timeout=300,
+                )
+            if r.returncode == 0:
+                _shell(serial, f"mv -f {part} {remote}")
+                return
+        except (subprocess.TimeoutExpired, OSError):
+            pass
+        # --- попытка 2: классический push (работает на обычных устройствах) ---
+        _run(["push", str(local), part], serial, timeout=300)
+    _shell(serial, f"mv -f {part} {remote}")
 
 
 def send_package(blob: bytes, name: str, serial: str | None = None, confirm_sec: float = CONFIRM_SEC) -> dict:
