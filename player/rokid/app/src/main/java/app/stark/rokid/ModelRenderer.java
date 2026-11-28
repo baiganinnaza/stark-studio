@@ -78,6 +78,8 @@ final class ModelRenderer implements GLSurfaceView.Renderer {
 
     private volatile Frame frame;
     private volatile Ar ar;
+    /** Место сборки на дисплее в NDC (x, y; |x|,|y| ≤ 1 — на экране) и w (> 0 — перед глазами); null — лист не виден. */
+    volatile float[] anchorNdc;
     private Marker outlineFor;
     private FloatBuffer outline;
     private int outlineQr, outlineAll;
@@ -142,8 +144,14 @@ final class ModelRenderer implements GLSurfaceView.Renderer {
         if (a != null) {
             float[] eye = a.source.eyeFromMarker();
             Marker mk = a.source.marker();
-            if (eye == null || mk == null) return;      // лист не виден: HUD подсказывает, куда смотреть
+            if (eye == null || mk == null) {            // лист не виден: HUD подсказывает, куда смотреть
+                anchorNdc = null;
+                return;
+            }
             setupAr(a, eye, mk);
+            Matrix.multiplyMM(mvp, 0, vp, 0, base, 0);
+            float w = mvp[15];
+            anchorNdc = new float[] {mvp[12] / w, mvp[13] / w, w};
             GLES20.glUseProgram(program);
             GLES20.glUniform3f(uLight, 0.30f, 0.45f, -0.84f);     // «лампа» над листом (−Z метки — вверх)
             drawOutline(a, mk);

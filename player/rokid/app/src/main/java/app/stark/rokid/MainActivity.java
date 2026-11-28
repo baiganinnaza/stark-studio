@@ -575,9 +575,21 @@ public class MainActivity extends Activity {
         if (model3d && anchored) {
             if (!tracker.isRunning()) msg = cameraDenied ? "Нет доступа к камере · модель перед глазами" : "";
             else if (tracker.secondsSinceSeen() > 1f) msg = "Посмотрите на лист с QR-кодом";
+            else msg = offscreenHint(renderer.anchorNdc);
+            tracker.anchorNdc = renderer.anchorNdc;
         }
         arHint.setText(msg);
         arHint.setVisibility(msg.isEmpty() || banner.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+    }
+
+    /** Лист виден, а модель вне дисплея: подсказать, куда повернуть голову. */
+    private static String offscreenHint(float[] a) {
+        if (a == null) return "";
+        if (a[2] <= 0) return "Модель позади — повернитесь к листу";
+        String h = a[0] < -1.05f ? "левее ←" : a[0] > 1.05f ? "правее →" : "";
+        String v = a[1] < -1.05f ? "ниже ↓" : a[1] > 1.05f ? "выше ↑" : "";
+        if (h.isEmpty() && v.isEmpty()) return "";
+        return "Модель " + (h.isEmpty() ? v : v.isEmpty() ? h : v + ", " + h);
     }
 
     private void adjustCalib(int dir) {

@@ -30,7 +30,7 @@ Stark Studio (ПК, 127.0.0.1)            кабель USB-C (adb)            Ro
 Прошивка отвечает на `adb install` ошибкой `not allow package install!`, поэтому APK ставится
 официальным путём Rokid **через телефон**:
 
-1. Соберите APK: `player/rokid/build.sh` → `player/rokid/dist/stark-rokid-0.2.4.apk`
+1. Соберите APK: `player/rokid/build.sh` → `player/rokid/dist/stark-rokid-0.2.5.apk`
    (заодно `player/rokid/marker/stark-a4.pdf` — лист с QR-меткой).
 2. Передайте APK на очки через приложение Rokid на телефоне (Hi Rokid, CXR-M) и подтвердите
    установку на самих очках. Прежняя сборка 0.1.3 подписана другим ключом: если она стоит,

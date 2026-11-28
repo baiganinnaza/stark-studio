@@ -68,6 +68,7 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
     private boolean realtimeTs;
     private final AtomicBoolean busy = new AtomicBoolean();
     private volatile boolean running;
+    volatile float[] anchorNdc;             // от рендерера, только для ar.json
     private byte[] luma, scratch;
     private Marker.Detection lastDet;           // для слежения (ректификация по прошлым точкам)
     private long lastDetNs;
@@ -250,6 +251,15 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
             // калибровка задана в координатах матрицы до коррекции дисторсии
             Rect base = distOff || dist == null ? pre : act;
             double cx = cal[2] - (base.left - pre.left), cy = cal[3] - (base.top - pre.top);
+            // Rokid отдаёт cx = cy = 0 (заполнен только фокус): центр не в средней части кадра — берём центр матрицы
+            if (cx < base.width() * 0.3 || cx > base.width() * 0.7 || cy < base.height() * 0.3 || cy > base.height() * 0.7) {
+                cx = base.width() / 2.0;
+                cy = base.height() / 2.0;
+                source = "intrinsic+center";
+            }
+            JSONArray raw = new JSONArray();
+            for (float v : cal) raw.put(v);
+            info.put("rawIntrinsic", raw).put("activeArray", act.toShortString()).put("preCorrectionArray", pre.toShortString());
             double[] d = distOff && dist != null ? new double[] {dist[0], dist[1], dist[2], dist[3], dist[4]} : null;
             camModel = MarkerPose.Camera.forOutput(cal[0], cal[1], cx, cy, base.width(), base.height(), w, h, d, rotation);
         } else {
@@ -389,7 +399,9 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
                 pose = f;
                 seenNs = SystemClock.elapsedRealtimeNanos();
                 try {
-                    info.put("lastText", d.text).put("lastError", p.error).put("lastPoints", d.points.length / 2)
+                    JSONArray px = new JSONArray();
+                    for (float v : d.points) px.put(Math.round(v * 10) / 10.0);
+                    info.put("lastText", d.text).put("lastError", p.error).put("lastPoints", d.points.length / 2).put("lastPx", px)
                             .put("lastT", new JSONArray().put(eye[12]).put(eye[13]).put(eye[14]));
                 } catch (Exception ignored) {
                 }
@@ -407,6 +419,8 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
         try {
             info.put("frames", frames).put("detections", detections).put("accepted", accepted).put("tracked", trackedCount).put("gyro", gyro)
                     .put("time", System.currentTimeMillis());
+            float[] a = anchorNdc;
+            info.put("anchorNdc", a == null ? JSONObject.NULL : new JSONArray().put(a[0]).put(a[1]).put(a[2]));
             File tmp = new File(debugFile.getPath() + ".tmp");
             try (FileOutputStream o = new FileOutputStream(tmp)) {
                 o.write(info.toString(1).getBytes(StandardCharsets.UTF_8));
