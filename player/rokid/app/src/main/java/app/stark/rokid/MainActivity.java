@@ -41,7 +41,8 @@ import app.stark.rokid.core.TouchGesture;
  * Stark для Rokid Glasses: пошаговая сборка по пакету .stark из Stark Studio.
  *
  * Управление тачпадом на дужке: свайп вперёд/назад = следующий/предыдущий шаг (один свайп = один шаг),
- * касание = пункты проверки и повтор анимации, долгое касание = меню; «назад» на первом шаге дважды = выход.
+ * касание = пункты проверки и повтор анимации, двойное касание = меню (долгое касание прошивка Rokid отдаёт
+ * голосовому ассистенту, а двойное присылает клавишей «назад»); выход — пунктом меню.
  * Пакеты приходят по USB-кабелю (см. {@link PackageStore}), сеть не используется.
  *
  * Два режима 3D-схемы (меню «Модель»): «на листе» — модель в натуральную величину стоит на листе A4
@@ -51,7 +52,7 @@ import app.stark.rokid.core.TouchGesture;
 public class MainActivity extends Activity {
     static final String TAG = "Stark";
     static final int WHITE = Color.WHITE, CYAN = 0xFF22C8F5, ORANGE = 0xFFFF8C1F, YELLOW = 0xFFFFD54A, GRAY = 0xFF9AA3B2;
-    static final long POLL_MS = 800, LONG_PRESS_MS = 650, DOUBLE_BACK_MS = 2000;
+    static final long POLL_MS = 800, LONG_PRESS_MS = 650, DOUBLE_TAP_MS = 400;
     static final long NAV_COOLDOWN_MS = 250, NAV_COOLDOWN_LOW_MS = 600;
 
     static final int REQ_CAMERA = 11;
@@ -78,8 +79,12 @@ public class MainActivity extends Activity {
     private int step, menuIndex, screenW, screenH;
     private boolean showChecks, reversed, show3d, lowSensitivity;
     private String lang, requestSha, lastError;
-    private long okDownAt, lastBackAt, lastNavAt, animStart;
+    private long okDownAt, lastNavAt, animStart;
     private boolean okLongFired, resumed;
+    private long lastTapUpAt, menuOpenedAt;
+    static final long MENU_GUARD_MS = 600;
+    /** Одиночное касание срабатывает с задержкой: вдруг это первое касание двойного (= меню). */
+    private final Runnable singleTap = () -> act(Action.OK);
     private int keySwipeFwd, keySwipeBack, keyDoubleTap;
     private final List<Runnable> menuActions = new ArrayList<>();
 
@@ -269,7 +274,7 @@ public class MainActivity extends Activity {
 
     private String waitingText() {
         String err = lastError != null ? "\n\n" + lastError : "";
-        return "Stark\n\nПодключите очки кабелем к ПК\nи нажмите «На очки» в Stark Studio\n\nдолгое касание — меню (образец)" + err;
+        return "Stark\n\nПодключите очки кабелем к ПК\nи нажмите «На очки» в Stark Studio\n\nдвойное касание — меню (образец)" + err;
     }
 
     private void updateFrame() {
@@ -363,6 +368,8 @@ public class MainActivity extends Activity {
     private void act(Action a) {
         switch (mode) {
             case MENU:
+                // одно двойное касание может прийти двумя клавишами: не закрывать только что открытое меню
+                if ((a == Action.BACK || a == Action.MENU) && SystemClock.uptimeMillis() - menuOpenedAt < MENU_GUARD_MS) return;
                 if (a == Action.NEXT) menuIndex = (menuIndex + 1) % menuActions.size();
                 else if (a == Action.PREV) menuIndex = (menuIndex + menuActions.size() - 1) % menuActions.size();
                 else if (a == Action.OK) {
@@ -387,9 +394,7 @@ public class MainActivity extends Activity {
                     showChecks = !showChecks && !pkg.steps.get(step).checks.isEmpty();
                     animStart = System.currentTimeMillis();
                     render();
-                } else if (a == Action.MENU) openMenu();
-                else if (step > 0) goStep(step - 1);       // «назад» = предыдущий шаг
-                else backOrExit();
+                } else openMenu();                          // MENU и «назад» (двойное касание Rokid)
                 return;
             case CALIB:
                 if (a == Action.NEXT || a == Action.PREV) adjustCalib(a == Action.NEXT ? 1 : -1);
@@ -404,23 +409,11 @@ public class MainActivity extends Activity {
                 if (a == Action.OK) goStep(0);
                 else if (a == Action.PREV) goStep(pkg.steps.size() - 1);
                 else if (a == Action.NEXT) say("Это последний шаг");
-                else if (a == Action.MENU) openMenu();
-                else goStep(pkg.steps.size() - 1);
+                else openMenu();
                 return;
             default:
-                if (a == Action.MENU || a == Action.OK) openMenu();
-                else if (a == Action.BACK) backOrExit();
+                if (a == Action.MENU || a == Action.OK || a == Action.BACK) openMenu();
         }
-    }
-
-    private void backOrExit() {
-        long now = SystemClock.uptimeMillis();
-        if (now - lastBackAt < DOUBLE_BACK_MS) {
-            finish();
-            return;
-        }
-        lastBackAt = now;
-        say("Ещё раз «назад» — выход\nМеню — долгое касание");
     }
 
     // ---------- меню ----------
@@ -428,6 +421,7 @@ public class MainActivity extends Activity {
     private final List<String> menuLabels = new ArrayList<>();
 
     private void openMenu() {
+        menuOpenedAt = SystemClock.uptimeMillis();
         beforeMenu = mode;
         mode = Mode.MENU;
         menuIndex = 0;
@@ -475,6 +469,7 @@ public class MainActivity extends Activity {
 
     /** Подменю режима «на листе»: калибровка, место и масштаб модели, гироскоп. */
     private void openArMenu() {
+        menuOpenedAt = SystemClock.uptimeMillis();
         beforeMenu = mode;
         mode = Mode.MENU;
         menuIndex = 0;
@@ -623,7 +618,7 @@ public class MainActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent e) {
         int code = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN, first = down && e.getRepeatCount() == 0;
-        if (isOk(code)) {           // касание: короткое = ОК, долгое = меню
+        if (isOk(code)) {           // касание: одно = ОК, двойное (или долгое, где его не забирает система) = меню
             if (first) {
                 okDownAt = e.getEventTime();
                 okLongFired = false;
@@ -631,7 +626,17 @@ public class MainActivity extends Activity {
                 okLongFired = true;
                 act(Action.MENU);
             } else if (!down && !okLongFired) {
-                act(Action.OK);
+                long t = e.getEventTime();
+                if (mode == Mode.MENU || mode == Mode.CALIB) {
+                    act(Action.OK);             // в меню и калибровке без задержки
+                } else if (t - lastTapUpAt < DOUBLE_TAP_MS) {
+                    ui.removeCallbacks(singleTap);
+                    lastTapUpAt = 0;
+                    act(Action.MENU);
+                } else {
+                    lastTapUpAt = t;
+                    ui.postDelayed(singleTap, DOUBLE_TAP_MS);
+                }
             }
             return true;
         }
