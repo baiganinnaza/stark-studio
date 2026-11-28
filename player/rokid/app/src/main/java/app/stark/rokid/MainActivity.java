@@ -37,15 +37,15 @@ import app.stark.rokid.core.TouchGesture;
 /**
  * Stark для Rokid Glasses: пошаговая сборка по пакету .stark из Stark Studio.
  *
- * Управление тачпадом на дужке: свайп вперёд/назад = следующий/предыдущий шаг, касание = пункты
- * проверки и повтор анимации, долгое или двойное касание = меню, «назад» дважды = выход.
+ * Управление тачпадом на дужке: свайп вперёд/назад = следующий/предыдущий шаг (один свайп = один шаг),
+ * касание = пункты проверки и повтор анимации, долгое касание = меню; «назад» на первом шаге дважды = выход.
  * Пакеты приходят по USB-кабелю (см. {@link PackageStore}), сеть не используется.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Stark";
     static final int WHITE = Color.WHITE, CYAN = 0xFF22C8F5, ORANGE = 0xFFFF8C1F, YELLOW = 0xFFFFD54A, GRAY = 0xFF9AA3B2;
     static final long POLL_MS = 800, LONG_PRESS_MS = 650, DOUBLE_BACK_MS = 2000;
-    static final long NAV_COOLDOWN_MS = 500, NAV_COOLDOWN_LOW_MS = 1000;
+    static final long NAV_COOLDOWN_MS = 250, NAV_COOLDOWN_LOW_MS = 600;
 
     enum Mode { WAITING, LOADING, STEP, DONE, MENU }
     enum Action { NEXT, PREV, OK, MENU, BACK }
@@ -338,6 +338,7 @@ public class MainActivity extends Activity {
                     animStart = System.currentTimeMillis();
                     render();
                 } else if (a == Action.MENU) openMenu();
+                else if (step > 0) goStep(step - 1);       // «назад» = предыдущий шаг
                 else backOrExit();
                 return;
             case DONE:
@@ -345,7 +346,7 @@ public class MainActivity extends Activity {
                 else if (a == Action.PREV) goStep(pkg.steps.size() - 1);
                 else if (a == Action.NEXT) say("Это последний шаг");
                 else if (a == Action.MENU) openMenu();
-                else backOrExit();
+                else goStep(pkg.steps.size() - 1);
                 return;
             default:
                 if (a == Action.MENU || a == Action.OK) openMenu();
@@ -391,7 +392,7 @@ public class MainActivity extends Activity {
         item("Чувствительность свайпа: " + (lowSensitivity ? "низкая" : "обычная"), () -> {
             lowSensitivity = !lowSensitivity;
             store.setFlag("lowSensitivity", lowSensitivity);
-            say(lowSensitivity ? "Один шаг за свайп, пауза 1 с" : "Один шаг за свайп, пауза 0,5 с");
+            say(lowSensitivity ? "Один шаг за свайп, пауза 0,6 с" : "Один шаг за свайп, пауза 0,25 с");
         });
         item("3D-схема: " + (show3d ? "вкл" : "выкл"), () -> {
             show3d = !show3d;
@@ -451,8 +452,10 @@ public class MainActivity extends Activity {
         else if (code == KeyEvent.KEYCODE_PAGE_UP || code == KeyEvent.KEYCODE_MEDIA_PREVIOUS) a = Action.PREV;
         else if (code == KeyEvent.KEYCODE_MENU || (code == keyDoubleTap && code != KeyEvent.KEYCODE_UNKNOWN)) a = Action.MENU;
         else if (code == KeyEvent.KEYCODE_BACK || code == KeyEvent.KEYCODE_ESCAPE) {
-            if (!down) act(Action.BACK);    // «назад» по отпусканию, как в системе
+            if (!down && !insideSwipe(e.getEventTime())) act(Action.BACK);   // по отпусканию, как в системе
             return true;
+        } else if (code == KeyEvent.KEYCODE_NOTIFICATION) {
+            return true;                    // тачпад Rokid шлёт его (KEY_DASHBOARD) в начале каждого касания
         }
         if (a == null) {
             if (first) Log.i(TAG, "клавиша без действия: " + KeyEvent.keyCodeToString(code));
@@ -460,20 +463,21 @@ public class MainActivity extends Activity {
         }
         if (first) {
             Log.d(TAG, "клавиша " + KeyEvent.keyCodeToString(code) + " t=" + e.getEventTime());
-            // тачпад Rokid на один свайп шлёт несколько событий (SPRITE_SWIPE_* и DPAD, серия DPAD):
-            // всё, что пришло в течение паузы после переключения, считается тем же свайпом
-            if (a == Action.NEXT || a == Action.PREV) {
-                long t = e.getEventTime();
-                if (t - lastNavAt < navCooldownMs()) {
-                    lastNavAt = t;          // свайп ещё продолжается: пауза отсчитывается заново
-                    return true;
-                }
-                lastNavAt = t;
-            }
+            if ((a == Action.NEXT || a == Action.PREV) && insideSwipe(e.getEventTime())) return true;
             if (swipe && reversed && mode != Mode.MENU) a = a == Action.NEXT ? Action.PREV : Action.NEXT;
             act(a);
         }
         return true;
+    }
+
+    /**
+     * Тачпад Rokid на один свайп шлёт пару клавиш (RIGHT+DOWN вперёд, LEFT+UP назад, иногда BACK):
+     * всё, что пришло в течение паузы после предыдущего события, считается тем же свайпом.
+     */
+    private boolean insideSwipe(long t) {
+        boolean same = t - lastNavAt < navCooldownMs();
+        lastNavAt = t;              // пока идут события, пауза отсчитывается заново
+        return same;
     }
 
     /** Пауза между переключениями шагов: обычная чувствительность или низкая (для «дрожащего» тачпада). */
