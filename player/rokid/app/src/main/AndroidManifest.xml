@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Пакеты приходят только по USB-кабелю (adb): сеть, камера и разрешения на память не нужны. -->
+<!-- Пакеты приходят только по USB-кабелю (adb): сеть и разрешения на память не нужны.
+     Камера нужна для режима «на листе»: очки следят за QR-меткой на столе (кадры не сохраняются). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />

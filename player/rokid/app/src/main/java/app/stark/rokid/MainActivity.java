@@ -1,6 +1,8 @@
 package app.stark.rokid;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.opengl.GLSurfaceView;
@@ -17,6 +19,7 @@ import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.Surface;
 import android.view.View;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
@@ -40,6 +43,10 @@ import app.stark.rokid.core.TouchGesture;
  * Управление тачпадом на дужке: свайп вперёд/назад = следующий/предыдущий шаг (один свайп = один шаг),
  * касание = пункты проверки и повтор анимации, долгое касание = меню; «назад» на первом шаге дважды = выход.
  * Пакеты приходят по USB-кабелю (см. {@link PackageStore}), сеть не используется.
+ *
+ * Два режима 3D-схемы (меню «Модель»): «на листе» — модель в натуральную величину стоит на листе A4
+ * с QR-меткой, камера очков следит за листом ({@link ArTracker}), и модель можно обойти со всех сторон;
+ * «перед глазами» — как в 0.2.2, сборка висит перед глазами и слегка покачивается.
  */
 public class MainActivity extends Activity {
     static final String TAG = "Stark";
@@ -47,21 +54,27 @@ public class MainActivity extends Activity {
     static final long POLL_MS = 800, LONG_PRESS_MS = 650, DOUBLE_BACK_MS = 2000;
     static final long NAV_COOLDOWN_MS = 250, NAV_COOLDOWN_LOW_MS = 600;
 
-    enum Mode { WAITING, LOADING, STEP, DONE, MENU }
+    static final int REQ_CAMERA = 11;
+    static final long AR_TICK_MS = 250;
+    static final float FOV_DEFAULT = 26f;                   // поле зрения дисплея Rokid по диагонали (23–30° по разным данным)
+    static final float[] SCALES = {1f, 0.5f, 2f};
+    static final String[] SCALE_NAMES = {"1:1", "1:2", "2:1"};
+
+    enum Mode { WAITING, LOADING, STEP, DONE, MENU, CALIB }
     enum Action { NEXT, PREV, OK, MENU, BACK }
 
     private PackageStore store;
     private ModelRenderer renderer;
     private GLSurfaceView glView;
     private LinearLayout hud;
-    private TextView header, hint, details, review, checks, overlay, banner;
+    private TextView header, hint, details, review, checks, overlay, banner, arHint;
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final TouchGesture touch = new TouchGesture();
 
     private StarkPackage pkg;
     private PackageStore.Source source;
-    private Mode mode = Mode.WAITING, beforeMenu = Mode.WAITING;
+    private Mode mode = Mode.WAITING, beforeMenu = Mode.WAITING, beforeCalib = Mode.STEP;
     private int step, menuIndex, screenW, screenH;
     private boolean showChecks, reversed, show3d, lowSensitivity;
     private String lang, requestSha, lastError;
@@ -69,6 +82,19 @@ public class MainActivity extends Activity {
     private boolean okLongFired, resumed;
     private int keySwipeFwd, keySwipeBack, keyDoubleTap;
     private final List<Runnable> menuActions = new ArrayList<>();
+
+    // режим «на листе»
+    private ArTracker tracker;
+    private boolean anchored, onQr, gyro, cameraDenied, askingCamera;
+    private float fovDiag, offX, offY;
+    private int scaleIndex, calibParam;
+    private final Runnable arTick = new Runnable() {
+        @Override
+        public void run() {
+            updateArHint();
+            if (resumed) ui.postDelayed(this, AR_TICK_MS);
+        }
+    };
 
     private final Runnable poll = new Runnable() {
         @Override
@@ -88,7 +114,18 @@ public class MainActivity extends Activity {
         reversed = store.flag("reversed", false);
         lowSensitivity = store.flag("lowSensitivity", false);
         show3d = store.flag("show3d", true);
+        anchored = store.flag("anchored", true);
+        onQr = store.flag("onQr", false);
+        gyro = store.flag("gyro", false);
+        fovDiag = store.num("fovDiag", FOV_DEFAULT);
+        offX = store.num("offX", 0);
+        offY = store.num("offY", 0);
+        scaleIndex = Math.max(0, Math.min(SCALES.length - 1, (int) store.num("scaleIndex", 0)));
         lang = store.lang();
+        tracker = new ArTracker(this, displayRotation(), msg -> ui.post(() -> {
+            say(msg);
+            applyAr();
+        }));
         // коды тачпада Rokid (YodaOS-Sprite): F13/F14/PROG3 в Generic.kl
         keySwipeFwd = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_SWIPE_FORWARD");
         keySwipeBack = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_SWIPE_BACK");
@@ -148,6 +185,12 @@ public class MainActivity extends Activity {
         banner.setVisibility(View.GONE);
         root.addView(banner, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
 
+        arHint = text(base * 0.046f, YELLOW, false);
+        arHint.setGravity(Gravity.CENTER);
+        arHint.setPadding(pad, pad / 3, pad, pad / 3);
+        arHint.setVisibility(View.GONE);
+        root.addView(arHint, new FrameLayout.LayoutParams(-1, -2, Gravity.TOP));
+
         setContentView(root);
     }
 
@@ -169,7 +212,8 @@ public class MainActivity extends Activity {
 
     /** Перерисовать HUD и 3D-схему под текущий режим. */
     private void render() {
-        boolean model3d = show3d && pkg != null && (mode == Mode.STEP || mode == Mode.DONE || (mode == Mode.MENU && beforeMenu != Mode.WAITING));
+        boolean model3d = show3d && pkg != null && (mode == Mode.STEP || mode == Mode.DONE || mode == Mode.CALIB
+                || (mode == Mode.MENU && beforeMenu != Mode.WAITING));
         glView.setVisibility(model3d ? View.VISIBLE : View.INVISIBLE);
         hud.setVisibility(mode == Mode.STEP || (mode == Mode.MENU && beforeMenu == Mode.STEP) ? View.VISIBLE : View.GONE);
         hud.setGravity(show3d ? Gravity.BOTTOM : Gravity.CENTER_VERTICAL);
@@ -196,6 +240,10 @@ public class MainActivity extends Activity {
                 overlay.setGravity(Gravity.CENTER);
                 overlay.setText(menuText());
                 break;
+            case CALIB:
+                overlay.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
+                overlay.setText(calibText());
+                break;
             default:
                 break;
         }
@@ -210,6 +258,8 @@ public class MainActivity extends Activity {
             setOrHide(checks, showChecks ? StepText.checks(st) : "");
         }
         updateFrame();
+        applyAr();
+        updateArHint();
     }
 
     private static void setOrHide(TextView t, String s) {
@@ -341,6 +391,15 @@ public class MainActivity extends Activity {
                 else if (step > 0) goStep(step - 1);       // «назад» = предыдущий шаг
                 else backOrExit();
                 return;
+            case CALIB:
+                if (a == Action.NEXT || a == Action.PREV) adjustCalib(a == Action.NEXT ? 1 : -1);
+                else if (a == Action.OK) calibParam = (calibParam + 1) % 3;
+                else {
+                    mode = beforeCalib;
+                    say("Калибровка сохранена");
+                }
+                render();
+                return;
             case DONE:
                 if (a == Action.OK) goStep(0);
                 else if (a == Action.PREV) goStep(pkg.steps.size() - 1);
@@ -384,6 +443,16 @@ public class MainActivity extends Activity {
                 render();
             });
         }
+        item("Модель: " + (anchored ? "на листе (QR)" : "перед глазами"), () -> {
+            anchored = !anchored;
+            store.setFlag("anchored", anchored);
+            cameraDenied = false;
+            if (anchored) startAr();
+            else tracker.stop();
+            say(anchored ? "Положите лист с QR на стол и посмотрите на него" : "Модель перед глазами");
+            render();
+        });
+        if (anchored) item("Настройки листа…", this::openArMenu);
         item("Свайп: " + (reversed ? "обратный" : "обычный"), () -> {
             reversed = !reversed;
             store.setFlag("reversed", reversed);
@@ -404,6 +473,46 @@ public class MainActivity extends Activity {
         render();
     }
 
+    /** Подменю режима «на листе»: калибровка, место и масштаб модели, гироскоп. */
+    private void openArMenu() {
+        beforeMenu = mode;
+        mode = Mode.MENU;
+        menuIndex = 0;
+        menuLabels.clear();
+        menuActions.clear();
+        item("Калибровка по листу", () -> {
+            if (!tracker.isRunning()) {
+                say("Камера не работает: калибровка недоступна");
+                return;
+            }
+            beforeCalib = mode;
+            calibParam = 0;
+            mode = Mode.CALIB;
+        });
+        item("Место модели: " + (onQr ? "на QR-коде" : "у креста"), () -> {
+            onQr = !onQr;
+            store.setFlag("onQr", onQr);
+        });
+        item("Масштаб: " + SCALE_NAMES[scaleIndex], () -> {
+            scaleIndex = (scaleIndex + 1) % SCALES.length;
+            store.setNum("scaleIndex", scaleIndex);
+        });
+        item("Гироскоп: " + (gyro ? "вкл" : "выкл"), () -> {
+            gyro = !gyro;
+            store.setFlag("gyro", gyro);
+            tracker.setGyro(gyro);
+            say(gyro ? "Модель держится на месте и между кадрами камеры" : "Только камера");
+        });
+        item("Сбросить калибровку", () -> {
+            fovDiag = FOV_DEFAULT;
+            offX = offY = 0;
+            saveCalib();
+            say("Калибровка сброшена");
+        });
+        item("Назад", this::openMenu);
+        render();
+    }
+
     private void item(String label, Runnable r) {
         menuLabels.add(label);
         menuActions.add(r);
@@ -418,6 +527,92 @@ public class MainActivity extends Activity {
         }
         int start = b.length();
         b.append("\nсвайп — выбор · касание — ОК · назад — закрыть");
+        b.setSpan(new ForegroundColorSpan(GRAY), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
+    // ---------- режим «на листе» ----------
+
+    private int displayRotation() {
+        switch (getWindowManager().getDefaultDisplay().getRotation()) {
+            case Surface.ROTATION_90: return 90;
+            case Surface.ROTATION_180: return 180;
+            case Surface.ROTATION_270: return 270;
+            default: return 0;
+        }
+    }
+
+    /** Включить камеру для режима «на листе»; разрешение спрашивается один раз (диалог на очках). */
+    private void startAr() {
+        if (!anchored || !resumed || tracker.isRunning()) return;
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            tracker.start(gyro);
+            applyAr();
+        } else if (!cameraDenied && !askingCamera) {
+            askingCamera = true;
+            requestPermissions(new String[] {Manifest.permission.CAMERA}, REQ_CAMERA);
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        if (requestCode != REQ_CAMERA) return;
+        askingCamera = false;
+        if (results.length > 0 && results[0] == PackageManager.PERMISSION_GRANTED) {
+            startAr();
+        } else {
+            cameraDenied = true;
+            say("Нет доступа к камере: модель перед глазами");
+        }
+        render();
+    }
+
+    /** Передать рендереру режим: на листе (камера работает) или перед глазами. */
+    private void applyAr() {
+        if (anchored && tracker.isRunning())
+            renderer.setAr(new ModelRenderer.Ar(tracker, fovDiag, offX, offY, SCALES[scaleIndex], onQr, mode == Mode.CALIB));
+        else renderer.setAr(null);
+    }
+
+    private void updateArHint() {
+        boolean model3d = glView.getVisibility() == View.VISIBLE;
+        String msg = "";
+        if (model3d && anchored) {
+            if (!tracker.isRunning()) msg = cameraDenied ? "Нет доступа к камере · модель перед глазами" : "";
+            else if (tracker.secondsSinceSeen() > 1f) msg = "Посмотрите на лист с QR-кодом";
+        }
+        arHint.setText(msg);
+        arHint.setVisibility(msg.isEmpty() || banner.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+    }
+
+    private void adjustCalib(int dir) {
+        if (calibParam == 0) offX += 3 * dir;
+        else if (calibParam == 1) offY += 3 * dir;
+        else fovDiag = Math.max(10f, Math.min(60f, fovDiag + 0.5f * dir));
+        saveCalib();
+    }
+
+    private void saveCalib() {
+        store.setNum("fovDiag", fovDiag);
+        store.setNum("offX", offX);
+        store.setNum("offY", offY);
+        applyAr();
+    }
+
+    private CharSequence calibText() {
+        String[] names = {
+            "Сдвиг влево–вправо: " + Math.round(offX) + " px",
+            "Сдвиг вниз–вверх: " + Math.round(offY) + " px",
+            String.format(java.util.Locale.ROOT, "Размер (поле зрения): %.1f°", fovDiag),
+        };
+        SpannableStringBuilder b = new SpannableStringBuilder("Совместите зелёную рамку с краями листа\n");
+        for (int i = 0; i < names.length; i++) {
+            int start = b.length();
+            b.append(i == calibParam ? "›  " : "    ").append(names[i]).append("\n");
+            if (i == calibParam) b.setSpan(new ForegroundColorSpan(CYAN), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        }
+        int start = b.length();
+        b.append("свайп — изменить · касание — параметр · назад — готово");
         b.setSpan(new ForegroundColorSpan(GRAY), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return b;
     }
@@ -514,12 +709,19 @@ public class MainActivity extends Activity {
                 | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION | View.SYSTEM_UI_FLAG_LAYOUT_STABLE);
         ui.removeCallbacks(poll);
         ui.postDelayed(poll, POLL_MS);
+        ui.removeCallbacks(arTick);
+        ui.post(arTick);
+        startAr();
+        applyAr();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
         ui.removeCallbacks(poll);
+        ui.removeCallbacks(arTick);
+        if (!askingCamera) tracker.stop();      // диалог разрешения тоже ставит паузу
+        renderer.setAr(null);
         glView.onPause();
         super.onPause();
     }

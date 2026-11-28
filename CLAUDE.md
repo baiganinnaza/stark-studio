@@ -9,7 +9,7 @@ Make commits before a new function, deep changes in algorithm and structure.
 ```
 studio/   Stark Studio: Python package `stark_studio` (OpenCascade + FastAPI + three.js editor)
 spec/     stark-format-v1.md: the .stark format, the contract between Studio and Player
-player/   rokid/: Android app for Rokid Glasses (Java, no deps, GLES2); Unity/XREAL placeholder
+player/   rokid/: Android app for Rokid Glasses (Java, GLES2, only dep zxing core); Unity/XREAL placeholder
 samples/  gearbox_module.step / .stark test assembly; fetch_open_samples.sh pulls 3rd-party STEPs into samples/open/ (gitignored)
 ```
 
@@ -37,6 +37,11 @@ transfer is file-based: push `files/inbox/<name>.stark` and then `inbox/current.
 (`loadedSha` / `error`). The APK is installed once via Rokid's phone app. Don't add commands that
 need `am`/`pm`. The app is plain Java (`android.builtInKotlin=false`); `core/` stays free of Android
 UI classes so it runs in JVM tests against `samples/gearbox_module.stark`.
+Two 3D modes (menu «Модель»): head-locked (as in 0.2.2) and anchored to a printed A4 sheet with a QR
+marker (`player/rokid/marker/stark-a4.pdf`, text `STARK:A4:<qr mm>:<anchor mm>`): `ArTracker` (Camera2)
+→ `core/Marker` (zxing; full-frame acquisition, then tracking by rectifying the code region) →
+`core/MarkerPose` (pose from 4 points, filter). Marker frame: mm, origin at QR center, X right, Y down
+the sheet, Z into the table. `MarkerTest` renders synthetic camera frames and checks the recovered pose.
 
 Docker: `docker compose up --build` from the repo root (workspace mounted at `./workspace`).
 

@@ -1,4 +1,4 @@
-// Stark для Rokid: плеер пакетов .stark на очках. Без зависимостей, только Android SDK.
+// Stark для Rokid: плеер пакетов .stark на очках. Единственная зависимость — zxing core (QR-метка листа).
 plugins {
     id("com.android.application")
 }
@@ -11,8 +11,8 @@ android {
         applicationId = "app.stark.rokid"
         minSdk = 26
         targetSdk = 34
-        versionCode = 6
-        versionName = "0.2.2"
+        versionCode = 7
+        versionName = "0.2.3"
     }
 
     buildFeatures {
@@ -38,6 +38,7 @@ android {
 }
 
 dependencies {
+    implementation("com.google.zxing:core:3.5.3")  // чистая Java: поиск и чтение QR-метки
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")   // org.json Android'а недоступен в JVM-тестах
 }
@@ -70,4 +71,5 @@ androidComponents {
 
 tasks.withType<Test>().configureEach {
     systemProperty("stark.sample", rootProject.layout.projectDirectory.file("../../samples/gearbox_module.stark").asFile.path)
+    systemProperty("stark.markerOut", layout.buildDirectory.dir("marker").get().asFile.path)
 }

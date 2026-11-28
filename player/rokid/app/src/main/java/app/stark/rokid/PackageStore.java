@@ -179,6 +179,14 @@ final class PackageStore {
         prefs.edit().putBoolean(k, v).apply();
     }
 
+    float num(String k, float def) {
+        return prefs.getFloat(k, def);
+    }
+
+    void setNum(String k, float v) {
+        prefs.edit().putFloat(k, v).apply();
+    }
+
     String lang() {
         return prefs.getString("lang", "ru");
     }

@@ -19,6 +19,14 @@ SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-$HOME/Android/Sdk}}"
 ./gradlew --no-daemon -q :app:testDebugUnitTest :app:assembleRelease
 
 VER=$(sed -n 's/.*versionName = "\(.*\)".*/\1/p' app/build.gradle.kts)
-mkdir -p dist
+mkdir -p dist marker
 cp app/build/outputs/apk/release/app-release.apk "dist/stark-rokid-$VER.apk"
 echo "dist/stark-rokid-$VER.apk"
+
+# лист A4 с QR-меткой для режима «на листе» (SVG пишет тест MarkerTest; PDF — если есть rsvg-convert)
+if [ -f app/build/marker/stark-a4.svg ]; then
+  cp app/build/marker/stark-a4.svg marker/stark-a4.svg
+  if command -v rsvg-convert >/dev/null; then
+    rsvg-convert -f pdf -o marker/stark-a4.pdf marker/stark-a4.svg && echo "marker/stark-a4.pdf"
+  fi
+fi
