@@ -120,7 +120,8 @@ public class MainActivity extends Activity {
         lowSensitivity = store.flag("lowSensitivity", false);
         show3d = store.flag("show3d", true);
         anchored = store.flag("anchored", true);
-        onQr = store.flag("onQr", false);
+        // по умолчанию на QR: дисплей Rokid ~26° по диагонали, крест на 135 мм ближе уходит под нижний край
+        onQr = store.flag("modelOnQr", true);
         gyro = store.flag("gyro", false);
         fovDiag = store.num("fovDiag", FOV_DEFAULT);
         offX = store.num("offX", 0);
@@ -486,7 +487,7 @@ public class MainActivity extends Activity {
         });
         item("Место модели: " + (onQr ? "на QR-коде" : "у креста"), () -> {
             onQr = !onQr;
-            store.setFlag("onQr", onQr);
+            store.setFlag("modelOnQr", onQr);
         });
         item("Масштаб: " + SCALE_NAMES[scaleIndex], () -> {
             scaleIndex = (scaleIndex + 1) % SCALES.length;
