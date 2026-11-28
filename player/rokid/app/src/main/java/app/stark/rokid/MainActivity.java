@@ -92,7 +92,7 @@ public class MainActivity extends Activity {
     private ArTracker tracker;
     private boolean anchored, onQr, gyro, cameraDenied, askingCamera;
     private float fovDiag, offX, offY;
-    private int scaleIndex, calibParam;
+    private int scaleIndex;
     private final Runnable arTick = new Runnable() {
         @Override
         public void run() {
@@ -399,7 +399,7 @@ public class MainActivity extends Activity {
                 return;
             case CALIB:
                 if (a == Action.NEXT || a == Action.PREV) adjustCalib(a == Action.NEXT ? 1 : -1);
-                else if (a == Action.OK) calibParam = (calibParam + 1) % 3;
+                else if (a == Action.OK) aimAtCross();
                 else {
                     mode = beforeCalib;
                     say("Калибровка сохранена");
@@ -482,7 +482,6 @@ public class MainActivity extends Activity {
                 return;
             }
             beforeCalib = mode;
-            calibParam = 0;
             mode = Mode.CALIB;
         });
         item("Место модели: " + (onQr ? "на QR-коде" : "у креста"), () -> {
@@ -593,11 +592,27 @@ public class MainActivity extends Activity {
         return "Модель " + (h.isEmpty() ? v : v.isEmpty() ? h : v + ", " + h);
     }
 
+    /** Свайп при калибровке: размер (поле зрения дисплея) — подогнать зелёную рамку к краям листа. */
     private void adjustCalib(int dir) {
-        if (calibParam == 0) offX += 3 * dir;
-        else if (calibParam == 1) offY += 3 * dir;
-        else fovDiag = Math.max(10f, Math.min(60f, fovDiag + 0.5f * dir));
+        fovDiag = Math.max(10f, Math.min(60f, fovDiag + 0.5f * dir));
         saveCalib();
+    }
+
+    /**
+     * Калибровка в одно касание: человек навёл прицел в центре дисплея на настоящий крест листа —
+     * сдвигаем проекцию так, чтобы и нарисованный крест оказался в центре. Убирает разницу
+     * направлений камеры очков и глаза (камера стоит в другом месте оправы и наклонена).
+     */
+    private void aimAtCross() {
+        float[] c = renderer.crossNdc;
+        if (c == null || c[2] <= 0 || tracker.secondsSinceSeen() > 0.5f) {
+            say("Лист не виден — посмотрите на него");
+            return;
+        }
+        offX -= c[0] * glView.getWidth() / 2f;
+        offY -= c[1] * glView.getHeight() / 2f;
+        saveCalib();
+        say("Крест совмещён. Свайпом подгоните размер рамки");
     }
 
     private void saveCalib() {
@@ -608,19 +623,13 @@ public class MainActivity extends Activity {
     }
 
     private CharSequence calibText() {
-        String[] names = {
-            "Сдвиг влево–вправо: " + Math.round(offX) + " px",
-            "Сдвиг вниз–вверх: " + Math.round(offY) + " px",
-            String.format(java.util.Locale.ROOT, "Размер (поле зрения): %.1f°", fovDiag),
-        };
-        SpannableStringBuilder b = new SpannableStringBuilder("Совместите зелёную рамку с краями листа\n");
-        for (int i = 0; i < names.length; i++) {
-            int start = b.length();
-            b.append(i == calibParam ? "›  " : "    ").append(names[i]).append("\n");
-            if (i == calibParam) b.setSpan(new ForegroundColorSpan(CYAN), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-        }
+        SpannableStringBuilder b = new SpannableStringBuilder("1. Наведите жёлтый «+» на крест листа и коснитесь\n"
+                + "2. Свайпом подгоните зелёную рамку к краям листа\n");
         int start = b.length();
-        b.append("свайп — изменить · касание — параметр · назад — готово");
+        b.append(String.format(java.util.Locale.ROOT, "сдвиг %d, %d px · размер %.1f°\n", Math.round(offX), Math.round(offY), fovDiag));
+        b.setSpan(new ForegroundColorSpan(CYAN), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        start = b.length();
+        b.append("двойное касание — готово");
         b.setSpan(new ForegroundColorSpan(GRAY), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         return b;
     }

@@ -80,6 +80,10 @@ final class ModelRenderer implements GLSurfaceView.Renderer {
     private volatile Ar ar;
     /** Место сборки на дисплее в NDC (x, y; |x|,|y| ≤ 1 — на экране) и w (> 0 — перед глазами); null — лист не виден. */
     volatile float[] anchorNdc;
+    /** Крест «место сборки» на дисплее в NDC (x, y, w) — для калибровки в одно касание; null — лист не виден. */
+    volatile float[] crossNdc;
+    private final float[] point = new float[4], clip = new float[4];
+    private FloatBuffer reticle;
     private Marker outlineFor;
     private FloatBuffer outline;
     private int outlineQr, outlineAll;
@@ -129,6 +133,7 @@ final class ModelRenderer implements GLSurfaceView.Renderer {
     public void onSurfaceChanged(GL10 gl, int w, int h) {
         width = Math.max(1, w);
         height = Math.max(1, h);
+        reticle = null;
     }
 
     @Override
@@ -146,12 +151,19 @@ final class ModelRenderer implements GLSurfaceView.Renderer {
             Marker mk = a.source.marker();
             if (eye == null || mk == null) {            // лист не виден: HUD подсказывает, куда смотреть
                 anchorNdc = null;
+                crossNdc = null;
                 return;
             }
             setupAr(a, eye, mk);
             Matrix.multiplyMM(mvp, 0, vp, 0, base, 0);
             float w = mvp[15];
             anchorNdc = new float[] {mvp[12] / w, mvp[13] / w, w};
+            point[0] = 0;
+            point[1] = mk.anchorMm / 1000f;
+            point[2] = 0;
+            point[3] = 1;
+            Matrix.multiplyMV(clip, 0, vp, 0, point, 0);
+            crossNdc = new float[] {clip[0] / clip[3], clip[1] / clip[3], clip[3]};
             GLES20.glUseProgram(program);
             GLES20.glUniform3f(uLight, 0.30f, 0.45f, -0.84f);     // «лампа» над листом (−Z метки — вверх)
             drawOutline(a, mk);
@@ -260,6 +272,21 @@ final class ModelRenderer implements GLSurfaceView.Renderer {
         GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 12, outline);
         GLES20.glLineWidth(a.calibrating ? 3f : 2f);
         GLES20.glDrawArrays(GLES20.GL_LINES, 0, a.calibrating ? outlineAll : outlineQr);
+        if (a.calibrating) {        // прицел «+» в центре дисплея: навести на крест листа и коснуться
+            if (reticle == null) {
+                float sx = 0.09f, sy = sx * width / height;
+                float[] v = {-sx, 0, 0, sx, 0, 0, 0, -sy, 0, 0, sy, 0};
+                reticle = ByteBuffer.allocateDirect(v.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+                reticle.put(v).rewind();
+            }
+            GLES20.glDisable(GLES20.GL_DEPTH_TEST);
+            GLES20.glUniformMatrix4fv(uMVP, 1, false, IDENTITY, 0);
+            GLES20.glUniform3f(uColor, 1f, 0.85f, 0.3f);
+            reticle.position(0);
+            GLES20.glVertexAttribPointer(aPos, 3, GLES20.GL_FLOAT, false, 12, reticle);
+            GLES20.glDrawArrays(GLES20.GL_LINES, 0, 4);
+            GLES20.glEnable(GLES20.GL_DEPTH_TEST);
+        }
     }
 
     private void buildOutline(Marker mk) {
