@@ -45,6 +45,7 @@ public class MainActivity extends Activity {
     static final String TAG = "Stark";
     static final int WHITE = Color.WHITE, CYAN = 0xFF22C8F5, ORANGE = 0xFFFF8C1F, YELLOW = 0xFFFFD54A, GRAY = 0xFF9AA3B2;
     static final long POLL_MS = 800, LONG_PRESS_MS = 650, DOUBLE_BACK_MS = 2000;
+    static final long NAV_COOLDOWN_MS = 500, NAV_COOLDOWN_LOW_MS = 1000;
 
     enum Mode { WAITING, LOADING, STEP, DONE, MENU }
     enum Action { NEXT, PREV, OK, MENU, BACK }
@@ -62,9 +63,9 @@ public class MainActivity extends Activity {
     private PackageStore.Source source;
     private Mode mode = Mode.WAITING, beforeMenu = Mode.WAITING;
     private int step, menuIndex, screenW, screenH;
-    private boolean showChecks, reversed, show3d;
+    private boolean showChecks, reversed, show3d, lowSensitivity;
     private String lang, requestSha, lastError;
-    private long okDownAt, lastBackAt, animStart;
+    private long okDownAt, lastBackAt, lastNavAt, animStart;
     private boolean okLongFired, resumed;
     private int keySwipeFwd, keySwipeBack, keyDoubleTap;
     private final List<Runnable> menuActions = new ArrayList<>();
@@ -85,6 +86,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         store = new PackageStore(this);
         reversed = store.flag("reversed", false);
+        lowSensitivity = store.flag("lowSensitivity", false);
         show3d = store.flag("show3d", true);
         lang = store.lang();
         // коды тачпада Rokid (YodaOS-Sprite): F13/F14/PROG3 в Generic.kl
@@ -386,6 +388,11 @@ public class MainActivity extends Activity {
             store.setFlag("reversed", reversed);
             say(reversed ? "Свайп назад = следующий шаг" : "Свайп вперёд = следующий шаг");
         });
+        item("Чувствительность свайпа: " + (lowSensitivity ? "низкая" : "обычная"), () -> {
+            lowSensitivity = !lowSensitivity;
+            store.setFlag("lowSensitivity", lowSensitivity);
+            say(lowSensitivity ? "Один шаг за свайп, пауза 1 с" : "Один шаг за свайп, пауза 0,5 с");
+        });
         item("3D-схема: " + (show3d ? "вкл" : "выкл"), () -> {
             show3d = !show3d;
             store.setFlag("show3d", show3d);
@@ -452,10 +459,26 @@ public class MainActivity extends Activity {
             return super.dispatchKeyEvent(e);
         }
         if (first) {
+            Log.d(TAG, "клавиша " + KeyEvent.keyCodeToString(code) + " t=" + e.getEventTime());
+            // тачпад Rokid на один свайп шлёт несколько событий (SPRITE_SWIPE_* и DPAD, серия DPAD):
+            // всё, что пришло в течение паузы после переключения, считается тем же свайпом
+            if (a == Action.NEXT || a == Action.PREV) {
+                long t = e.getEventTime();
+                if (t - lastNavAt < navCooldownMs()) {
+                    lastNavAt = t;          // свайп ещё продолжается: пауза отсчитывается заново
+                    return true;
+                }
+                lastNavAt = t;
+            }
             if (swipe && reversed && mode != Mode.MENU) a = a == Action.NEXT ? Action.PREV : Action.NEXT;
             act(a);
         }
         return true;
+    }
+
+    /** Пауза между переключениями шагов: обычная чувствительность или низкая (для «дрожащего» тачпада). */
+    private long navCooldownMs() {
+        return lowSensitivity ? NAV_COOLDOWN_LOW_MS : NAV_COOLDOWN_MS;
     }
 
     private static boolean isOk(int code) {
