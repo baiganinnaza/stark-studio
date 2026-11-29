@@ -214,6 +214,8 @@ def read_step(path: str | Path) -> CadAssembly:
         if not st.IsShape_s(label):
             return
         key = shape_for(label, inst_color)
+        if not len(shapes[key].faces):
+            return  # пустой компаунд/кривые без граней: не деталь
         name = inst_name or _label_name(label) or key
         color = inst_color or shapes[key].color
         parts.append(PartInstance(id=f"P{len(parts) + 1:03d}", name=name, shape_key=key,

@@ -44,6 +44,11 @@ def part_geoms(asm: CadAssembly, norm: np.ndarray) -> dict[str, PartGeom]:
         s = asm.shapes[p.shape_key]
         v = trimesh.transform_points(s.vertices, norm @ p.transform) if len(s.vertices) else s.vertices
         m = trimesh.Trimesh(v, s.faces, process=True)
+        if len(m.vertices) == 0 or m.extents is None:
+            # деталь без граней (только кривые/точки): нулевая геометрия, в коллизиях не участвует
+            out[p.id] = PartGeom(id=p.id, world_vertices=np.zeros((0, 3)), faces=np.zeros((0, 3), dtype=int),
+                                 aabb=np.zeros((2, 3)), volume=0.0, extents=np.zeros(3))
+            continue
         try:
             vol = abs(float(m.volume)) if m.is_volume else float(np.prod(m.extents))
         except Exception:
