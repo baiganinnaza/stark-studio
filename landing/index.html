@@ -1,0 +1,543 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stark: AR-очки для сборки</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@400;500;600&family=Manrope:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+/* VOICE occasion: a product launch, confident and quiet, like a hardware maker's own page
+   IDEA a dark product stage: the glasses lit like machined titanium, the HUD showing a real assembly step
+   PICTURE live WebGL close-up of original Stark glasses, waveguide HUD cycling steps, callouts to its parts
+   COLOUR graphite ground in both themes, titanium ink, forge red accent, cold HUD cyan only inside the display
+   TYPE Unbounded (display, Cyrillic) + Manrope (text)
+   LAYOUT laptop: glasses full-bleed, title in the lower-left quiet zone; phone: glasses band, then title and CTA */
+:root{color-scheme:dark;--bg:#08090b;--bg2:#0e1013;--panel:#121419;--line:#23262d;--ink:#eef0f3;--mute:#a0a7b3;--red:#ff4a2e;--red2:#ff7a52;--hud:#8fe9ff;--r:18px}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.6 Manrope,system-ui,sans-serif;overflow-x:clip;-webkit-font-smoothing:antialiased}
+h1,h2,h3{font-family:Unbounded,Manrope,sans-serif;font-weight:500;letter-spacing:-.02em;line-height:1.08;text-wrap:balance;margin:0}
+h2{font-size:clamp(28px,3.6vw,44px)}
+h3{font-size:19px;line-height:1.25}
+p{margin:0}
+a{color:inherit}
+img{max-width:100%;display:block}
+.wrap{max-width:1240px;margin:0 auto}
+.band{padding-block:clamp(56px,8vw,112px);padding-left:max(5vw,16px);padding-right:max(5vw,16px)}
+.lead{color:var(--mute);font-size:17px;max-width:62ch}
+.head{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px 48px;align-items:end;margin-bottom:44px}
+/* nav */
+nav{position:fixed;inset:0 0 auto;z-index:20;display:flex;align-items:center;gap:20px;padding:12px max(5vw,16px);background:color-mix(in srgb,var(--bg) 72%,transparent);backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);border-bottom:1px solid color-mix(in srgb,var(--line) 70%,transparent)}
+.logo{font-family:Unbounded,sans-serif;font-weight:600;font-size:18px;text-decoration:none;display:flex;align-items:center;gap:10px}
+.logo i{width:22px;height:10px;border-radius:6px;border:2px solid var(--ink);position:relative}
+.logo i::after{content:"";position:absolute;right:-2px;top:-2px;width:6px;height:10px;border-radius:0 6px 6px 0;background:var(--red)}
+.links{display:flex;gap:22px;margin-left:auto;font-size:15px}
+.links a{text-decoration:none;color:var(--mute)}
+.links a:hover{color:var(--ink)}
+.lang{display:flex;border:1px solid var(--line);border-radius:99px;padding:3px}
+.lang button{all:unset;cursor:pointer;font-size:13px;font-weight:700;padding:6px 11px;border-radius:99px;color:var(--mute)}
+.lang button[aria-pressed=true]{background:var(--ink);color:var(--bg)}
+.lang button:focus-visible,.btn:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:46px;padding:0 22px;border-radius:99px;font:700 15px Manrope,sans-serif;text-decoration:none;cursor:pointer;border:1px solid var(--line);background:transparent;color:var(--ink);white-space:nowrap}
+.btn:hover{border-color:var(--mute)}
+.btn.pri{border:0;color:#fff;background:linear-gradient(110deg,var(--red) 0%,var(--red2) 45%,var(--red) 60%);background-size:220% 100%;background-position:100% 0;transition:background-position .7s;box-shadow:0 0 0 1px rgba(255,255,255,.12) inset,0 10px 40px -12px rgba(255,74,46,.7)}
+.btn.pri:hover{background-position:0 0}
+nav .btn{min-height:40px;padding:0 16px;font-size:14px}
+/* hero */
+.hero{position:relative;min-height:min(100svh,940px);display:grid;align-items:end;overflow:hidden;background:radial-gradient(60% 55% at 62% 38%,#1b1e24 0%,var(--bg) 70%)}
+.stage{position:absolute;inset:0}
+.stage canvas{width:100%;height:100%;display:block}
+.hero::after{content:"";position:absolute;inset:0;z-index:1;pointer-events:none;background:linear-gradient(90deg,rgba(8,9,11,.85) 0%,rgba(8,9,11,.55) 38%,transparent 62%),linear-gradient(0deg,rgba(8,9,11,.7),transparent 35%)}
+.hero-copy{position:relative;z-index:2;padding:0 max(5vw,16px) clamp(40px,6vw,72px);max-width:1240px;width:100%;margin:0 auto;pointer-events:none}
+.hero-copy>*{pointer-events:auto}
+.hero h1{font-size:clamp(36px,5.2vw,68px);max-width:15ch;line-height:1.04}
+.hero .lead{margin:20px 0 28px;max-width:46ch;color:#c4cad3}
+.ctas{display:flex;flex-wrap:wrap;gap:12px}
+.facts{display:flex;flex-wrap:wrap;gap:10px 28px;margin-top:34px;color:var(--mute);font-size:14px}
+.facts b{color:var(--ink);font-weight:700}
+.concept{position:absolute;right:max(5vw,16px);bottom:clamp(40px,6vw,72px);z-index:2;font-size:13px;color:#7d8490}
+.call{position:absolute;left:0;top:0;z-index:3;font-size:13px;line-height:1.35;color:#d8dde4;pointer-events:none;opacity:0;transition:opacity .6s}
+.call.on{opacity:1}
+.call span{position:absolute;white-space:nowrap;padding:7px 11px;border-radius:10px;background:rgba(14,16,19,.72);border:1px solid #2b2f37;backdrop-filter:blur(6px)}
+.call::before{content:"";position:absolute;width:9px;height:9px;left:-4.5px;top:-4.5px;border-radius:50%;background:var(--ink);box-shadow:0 0 0 4px rgba(238,240,243,.15)}
+.call svg{position:absolute;left:0;top:0;overflow:visible}
+.fallback{position:absolute;inset:0;display:none;place-items:center}
+.nogl .fallback{display:grid}
+/* how */
+.flow{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.st{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:22px;display:grid;gap:12px;align-content:start}
+.st svg{width:100%;height:120px;margin-bottom:6px}
+.st p{color:var(--mute)}
+.n{font-family:Unbounded,sans-serif;font-size:13px;color:var(--red)}
+.shot{margin-top:16px;border-radius:var(--r);overflow:hidden;border:1px solid var(--line);background:#fff;position:relative}
+.shot figcaption{position:absolute;left:14px;bottom:14px;background:rgba(8,9,11,.82);color:#dfe3e8;font-size:13px;padding:7px 12px;border-radius:9px}
+/* bento */
+.bento{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:16px}
+.card{--mx:50%;--my:50%;position:relative;overflow:hidden;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:24px;display:grid;gap:10px;align-content:end;min-height:220px}
+.card::before{content:"";position:absolute;inset:0;background:radial-gradient(420px circle at var(--mx) var(--my),rgba(255,74,46,.13),transparent 45%);opacity:0;transition:opacity .3s;pointer-events:none}
+.card:hover::before{opacity:1}
+.card p{color:var(--mute);max-width:46ch}
+.card .art{position:absolute;inset:0 0 auto;height:58%;display:grid;place-items:center}
+.card .art svg{width:100%;height:100%}
+.card.has-art{padding-top:150px}
+.c4{grid-column:span 4}.c2{grid-column:span 2}.c3{grid-column:span 3}
+.chip{display:inline-flex;gap:6px;flex-wrap:wrap}
+.chip span{border:1px solid var(--line);border-radius:99px;padding:3px 10px;font-size:13px;color:#cfd4db}
+/* use cases */
+.uses{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));border-top:1px solid var(--line)}
+.use{padding:26px 22px 8px 0;display:grid;gap:10px;align-content:start}
+.use+.use{padding-left:22px;border-left:1px solid var(--line)}
+.use p{color:var(--mute)}
+.use em{font-style:normal;color:var(--ink);font-weight:600}
+/* pricing + form */
+.pre{background:linear-gradient(180deg,var(--bg) 0%,#120c0b 100%)}
+.tiers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;margin-bottom:28px}
+.tier{position:relative;display:grid;gap:12px;align-content:start;padding:24px;border-radius:var(--r);border:1px solid var(--line);background:var(--panel);cursor:pointer;text-align:left;color:inherit;font:inherit}
+.tier[aria-checked=true]{border-color:var(--red);box-shadow:0 0 0 1px var(--red) inset,0 20px 60px -30px rgba(255,74,46,.6)}
+.tier:focus-visible{outline:2px solid var(--red);outline-offset:3px}
+.price{font-family:Unbounded,sans-serif;font-size:34px;font-weight:500;white-space:nowrap}
+.price small{font-size:14px;color:var(--mute);font-family:Manrope,sans-serif;font-weight:500;margin-left:6px}
+.tier ul{margin:4px 0 0;padding:0;list-style:none;display:grid;gap:7px;color:#c9ced6;font-size:15px}
+.tier li{padding-left:22px;position:relative}
+.tier li::before{content:"";position:absolute;left:2px;top:.55em;width:10px;height:6px;border:2px solid var(--red);border-top:0;border-right:0;transform:rotate(-45deg)}
+.tag{position:absolute;top:16px;right:16px;font-size:12px;font-weight:700;color:#fff;background:var(--red);padding:3px 10px;border-radius:99px}
+.note{font-size:14px;color:var(--mute)}
+form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:clamp(20px,3vw,32px)}
+.f{display:grid;gap:7px}
+.f.w{grid-column:1/-1}
+label{font-size:14px;font-weight:600;color:#d5dae1}
+input,select,textarea{font:16px Manrope,sans-serif;color:var(--ink);background:var(--bg2);border:1px solid #2c3038;border-radius:12px;padding:12px 14px;min-height:48px;width:100%}
+textarea{min-height:96px;resize:vertical}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--red);outline-offset:1px;border-color:transparent}
+.consent{display:flex;gap:10px;align-items:flex-start;font-weight:500;color:var(--mute)}
+.consent input{width:20px;min-height:20px;height:20px;margin-top:2px;accent-color:var(--red);flex:none}
+.sub{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:14px 20px;align-items:center}
+.msg{font-size:15px}
+.msg.err{color:#ff9b85}
+.done{display:none;grid-column:1/-1;text-align:left;gap:12px}
+form.ok .done{display:grid}
+form.ok>.f,form.ok>.sub{display:none}
+.code{font-family:Unbounded,sans-serif;font-size:28px;color:var(--red)}
+/* admin */
+.admin{display:none;margin-top:28px;background:var(--bg2);border:1px dashed #3a3f48;border-radius:var(--r);padding:20px}
+.admin.on{display:block}
+.admin .top{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:12px}
+.scroll{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--line);white-space:nowrap}
+th{color:var(--mute);font-weight:600}
+/* faq */
+.faq{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:48px}
+details{border-bottom:1px solid var(--line)}
+summary{cursor:pointer;list-style:none;padding:20px 40px 20px 0;font-weight:700;font-size:17px;position:relative}
+summary::-webkit-details-marker{display:none}
+summary::after{content:"";position:absolute;right:6px;top:50%;width:12px;height:12px;border-right:2px solid var(--mute);border-bottom:2px solid var(--mute);transform:translateY(-70%) rotate(45deg);transition:transform .2s}
+details[open] summary::after{transform:translateY(-30%) rotate(-135deg)}
+details p{padding:0 0 20px;color:var(--mute);max-width:64ch}
+/* end */
+.end{text-align:left;border-top:1px solid var(--line);background:radial-gradient(70% 120% at 85% 0%,rgba(255,74,46,.16),transparent 60%)}
+.end .wrap{display:flex;flex-wrap:wrap;gap:24px;align-items:end;justify-content:space-between}
+footer{padding:28px max(5vw,16px);color:#7d8490;font-size:14px;border-top:1px solid var(--line)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:12px 28px;justify-content:space-between}
+@media(max-width:980px){.links{display:none}.bento{grid-template-columns:repeat(2,minmax(0,1fr))}.c4,.c3{grid-column:span 2}.c2{grid-column:span 1}.uses{grid-template-columns:repeat(2,minmax(0,1fr))}.use:nth-child(3){padding-left:0;border-left:0}.use:nth-child(n+3){border-top:1px solid var(--line)}.faq{grid-template-columns:minmax(0,1fr);gap:8px}.call{display:none}}
+@media(max-width:760px){.head,.flow,.tiers{grid-template-columns:minmax(0,1fr)}.head{gap:14px}}
+@media(max-width:600px){
+nav{gap:10px}nav .btn{display:none}nav .lang{margin-left:auto}.hero::after{display:none}
+.hero{min-height:0;display:block;padding-top:58px}
+.stage{position:relative;height:46svh;min-height:300px}
+.hero-copy{padding-top:8px}
+.concept{position:static;display:block;padding:0 16px 28px}
+.bento{grid-template-columns:minmax(0,1fr)}.c2,.c3,.c4{grid-column:auto}
+.uses{grid-template-columns:minmax(0,1fr)}.use,.use+.use{padding-left:0;border-left:0;border-top:1px solid var(--line)}
+form{grid-template-columns:minmax(0,1fr)}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}.btn.pri,.card::before,.call{transition:none}}
+</style>
+</head>
+<body>
+<nav aria-label="Главное меню">
+  <a class="logo" href="#top"><i aria-hidden="true"></i>Stark</a>
+  <div class="links">
+    <a href="#how" data-i="n1">Как это работает</a>
+    <a href="#uses" data-i="n2">Где применять</a>
+    <a href="#preorder" data-i="n3">Предзаказ</a>
+    <a href="#faq" data-i="n4">Вопросы</a>
+  </div>
+  <div class="lang" role="group" aria-label="Язык">
+    <button type="button" id="lang-ru" aria-pressed="true">RU</button>
+    <button type="button" id="lang-en" aria-pressed="false">EN</button>
+  </div>
+  <a class="btn pri" href="#preorder" data-i="n5">Забронировать</a>
+</nav>
+
+<header class="hero" id="top">
+  <div class="stage" id="stage" aria-label="3D-модель очков Stark" role="img">
+    <div class="fallback"><svg viewBox="0 0 600 220" width="70%" aria-hidden="true"><path d="M40 70Q40 40 80 40H520Q560 40 560 70V120Q560 170 500 170H380Q330 170 315 120Q300 100 285 120Q270 170 220 170H100Q40 170 40 120Z" fill="#1a1d22" stroke="#6b717c" stroke-width="3"/><rect x="70" y="62" width="200" height="88" rx="40" fill="#0b0e12"/><rect x="330" y="62" width="200" height="88" rx="40" fill="#0b0e12"/><text x="360" y="112" fill="#8fe9ff" font-size="18" font-family="Manrope">Шаг 06/08</text></svg></div>
+  </div>
+  <div class="call" id="call0"><svg width="1" height="1"><path stroke="#8b929d" fill="none"/></svg><span data-i="c0">Камеры трекинга рук и пространства</span></div>
+  <div class="call" id="call1"><svg width="1" height="1"><path stroke="#8b929d" fill="none"/></svg><span data-i="c1">Волноводный дисплей: шаг, деталь, момент затяжки</span></div>
+  <div class="call" id="call2"><svg width="1" height="1"><path stroke="#8b929d" fill="none"/></svg><span data-i="c2">Титановая рама, жесты без контроллеров</span></div>
+  <div class="hero-copy">
+    <h1 data-i="h1">Инструкция по сборке прямо перед глазами</h1>
+    <p class="lead" data-i="h2">AR-очки Stark превращают CAD-модель в пошаговую 3D-сборку на вашем рабочем столе. Руки свободны, бумажные схемы больше не нужны.</p>
+    <div class="ctas">
+      <a class="btn pri" href="#preorder" data-i="h3">Забронировать очки</a>
+      <a class="btn" href="#how" data-i="h4">Как это работает</a>
+    </div>
+    <div class="facts">
+      <span data-i="f1"><b>STEP или GLB</b> на входе</span>
+      <span data-i="f2"><b>3D-модель</b> закреплена на столе</span>
+      <span data-i="f3"><b>Жесты руками</b> вместо кнопок</span>
+    </div>
+  </div>
+  <p class="concept" data-i="cc">Концепт-рендер. Дизайн серийной модели может отличаться.</p>
+</header>
+
+<main>
+<section class="band" id="how">
+  <div class="wrap">
+    <div class="head">
+      <h2 data-i="w1">От CAD-файла до очков за один вечер</h2>
+      <p class="lead" data-i="w2">Инженер готовит инструкцию один раз на компьютере. Сборщик видит её в очках: деталь подсвечена, путь установки показан, крепёж и момент затяжки подписаны.</p>
+    </div>
+    <div class="flow">
+      <div class="st">
+        <svg viewBox="0 0 300 120" aria-hidden="true"><g fill="none" stroke="#6b717c" stroke-width="1.5"><path d="M95 40l55-22 55 22-55 22z" fill="#1a1d22"/><path d="M95 40v40l55 22V62z" fill="#15171b"/><path d="M205 40v40l-55 22V62z" fill="#1f2228"/></g><g stroke="#ff4a2e" stroke-width="1.5" fill="none"><circle cx="150" cy="40" r="9"/><path d="M150 18v-10"/></g><text x="20" y="112" fill="#a0a7b3" font-size="13" font-family="Manrope">model.step</text></svg>
+        <span class="n">1</span>
+        <h3 data-i="s1t">Загрузите сборку</h3>
+        <p data-i="s1p">STEP или GLB прямо из вашей CAD-системы. Дерево деталей, имена и цвета сохраняются.</p>
+      </div>
+      <div class="st">
+        <svg viewBox="0 0 300 120" aria-hidden="true"><g font-family="Manrope" font-size="12"><rect x="20" y="10" width="260" height="22" rx="6" fill="#1a1d22"/><rect x="20" y="38" width="260" height="22" rx="6" fill="#2a1612" stroke="#ff4a2e"/><rect x="20" y="66" width="260" height="22" rx="6" fill="#1a1d22"/><rect x="20" y="94" width="260" height="22" rx="6" fill="#1a1d22"/><text x="32" y="25" fill="#a0a7b3">05  Корпус</text><text x="32" y="53" fill="#eef0f3">06  Кронштейн ×2, болт M4 ×4</text><text x="32" y="81" fill="#a0a7b3">07  Крышка корпуса</text><text x="32" y="109" fill="#a0a7b3">08  Маховик</text></g></svg>
+        <span class="n">2</span>
+        <h3 data-i="s2t">Studio предложит порядок</h3>
+        <p data-i="s2p">Планировщик разбирает модель в обратном порядке с проверкой столкновений. Инженер правит шаги и пишет короткие подсказки.</p>
+      </div>
+      <div class="st">
+        <svg viewBox="0 0 300 120" aria-hidden="true"><path d="M30 100h240" stroke="#3a3f48"/><path d="M110 92l40-16 40 16-40 16z" fill="#1f2228" stroke="#6b717c"/><path d="M120 60l30-12 30 12-30 12z" fill="#2a1612" stroke="#ff4a2e"/><path d="M150 72v14" stroke="#ff4a2e" stroke-dasharray="3 3"/><rect x="196" y="20" width="84" height="44" rx="8" fill="none" stroke="#8fe9ff" opacity=".8"/><text x="206" y="38" fill="#8fe9ff" font-size="12" font-family="Manrope">Шаг 6/8</text><text x="206" y="55" fill="#8fe9ff" font-size="11" font-family="Manrope" opacity=".8">2,5 Н·м</text></svg>
+        <span class="n">3</span>
+        <h3 data-i="s3t">Соберите в очках</h3>
+        <p data-i="s3p">Пакет .stark загружается по USB или Wi-Fi. Модель встаёт на стол, шаги листаются жестом, разлёт деталей раскрывается щипком.</p>
+      </div>
+    </div>
+    <figure class="shot"><img src="studio.webp" width="1440" height="860" alt="Редактор шагов Stark Studio: список шагов, 3D-модель редукторного модуля и поля подсказки" loading="lazy"><figcaption data-i="cap">Stark Studio, рабочая версия редактора шагов</figcaption></figure>
+  </div>
+</section>
+
+<section class="band" style="padding-top:0">
+  <div class="wrap">
+    <div class="head">
+      <h2 data-i="b1">Что видит сборщик</h2>
+      <p class="lead" data-i="b2">Только то, что нужно на текущем шаге. Без экрана сбоку и без листания PDF грязными перчатками.</p>
+    </div>
+    <div class="bento">
+      <div class="card c4 has-art"><div class="art"><svg viewBox="0 0 600 180" preserveAspectRatio="xMidYMid meet" aria-hidden="true"><g fill="none" stroke="#3a3f48"><path d="M90 150h420"/></g><path d="M230 126l70-28 70 28-70 28z" fill="#1a1d22" stroke="#6b717c"/><path d="M230 126v-22l70 28v22z" fill="#15171b" stroke="#6b717c"/><path d="M370 126v-22l-70 28v22z" fill="#1f2228" stroke="#6b717c"/><path d="M245 70l55-22 55 22-55 22z" fill="#2a1612" stroke="#ff4a2e"/><g stroke="#ff4a2e" stroke-dasharray="4 4"><path d="M300 92v24"/></g><g fill="#ff7a52"><circle cx="262" cy="40" r="5"/><circle cx="338" cy="40" r="5"/><circle cx="262" cy="22" r="5" opacity=".4"/></g><text x="390" y="62" fill="#8fe9ff" font-family="Manrope" font-size="14">Крышка корпуса</text><text x="390" y="82" fill="#a0a7b3" font-family="Manrope" font-size="13">Болт M6×58 ×4</text></svg></div><h3 data-i="k1t">Деталь подсвечена, путь показан</h3><p data-i="k1p">Модель стоит на столе в нужном масштабе. Текущая деталь выделена цветом, стрелка показывает, откуда и куда её ставить.</p></div>
+      <div class="card c2"><h3 data-i="k2t">Крепёж и момент</h3><p data-i="k2p">Болт, количество, инструмент и момент затяжки в Н·м на каждом шаге.</p><div class="chip"><span>M4×16 ×4</span><span>2,5 Н·м</span></div></div>
+      <div class="card c2"><h3 data-i="k3t">Разлёт одним жестом</h3><p data-i="k3p">Щипок раздвигает узел, чтобы увидеть скрытые детали. Поворот и масштаб руками.</p></div>
+      <div class="card c2"><h3 data-i="k4t">Три языка</h3><p data-i="k4p">Подсказки на русском, казахском и английском в одном пакете.</p><div class="chip"><span>RU</span><span>KZ</span><span>EN</span></div></div>
+      <div class="card c2"><h3 data-i="k5t">Работает офлайн</h3><p data-i="k5p">Тяжёлые расчёты делает Studio. Очкам нужен только готовый пакет, интернет на линии не нужен.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="uses" style="background:var(--bg2)">
+  <div class="wrap">
+    <div class="head">
+      <h2 data-i="u1">Где Stark окупается первым</h2>
+      <p class="lead" data-i="u2">Там, где изделий много, а инструкция меняется чаще, чем успевают печатать схемы.</p>
+    </div>
+    <div class="uses">
+      <div class="use"><h3 data-i="u3t">Сборка малых серий</h3><p data-i="u3p">Новое изделие на линии без недели обучения. <em>Инструкция готова в день прихода CAD.</em></p></div>
+      <div class="use"><h3 data-i="u4t">Сервис и ремонт</h3><p data-i="u4p">Разборка и сборка узла на объекте. <em>Порядок, крепёж и моменты всегда под рукой.</em></p></div>
+      <div class="use"><h3 data-i="u5t">Обучение новичков</h3><p data-i="u5p">Новый сотрудник собирает сам с первого дня. <em>Мастер не стоит за спиной.</em></p></div>
+      <div class="use"><h3 data-i="u6t">Колледжи и кружки</h3><p data-i="u6p">Робототехника, редукторы, станки. <em>Студенты видят, как устроен узел изнутри.</em></p></div>
+    </div>
+  </div>
+</section>
+
+<section class="band pre" id="preorder">
+  <div class="wrap">
+    <div class="head">
+      <h2 data-i="p1">Забронируйте место в первой партии</h2>
+      <p class="lead" data-i="p2">Сейчас мы не берём оплату. Бронь бесплатная и ни к чему не обязывает: когда откроем предзаказ, вы получите письмо первыми и решите, подтверждать ли её.</p>
+    </div>
+    <div class="tiers" role="radiogroup" aria-label="Тариф" id="tiers">
+      <button type="button" class="tier" role="radio" aria-checked="false" data-t="waitlist"><h3 data-i="t1">Лист ожидания</h3><div class="price">$0</div><ul><li data-i="t1a">Новости о запуске</li><li data-i="t1b">Приглашение на онлайн-демо</li><li data-i="t1c">Без обязательств</li></ul></button>
+      <button type="button" class="tier" role="radio" aria-checked="true" data-t="pilot"><span class="tag" data-i="tg">Ранняя цена</span><h3 data-i="t2">Пилот</h3><div class="price">$1 490<small data-i="t2s">за комплект</small></div><ul><li data-i="t2a">Очки Stark и вычислительный модуль</li><li data-i="t2b">Stark Studio на 12 месяцев</li><li data-i="t2c">Помощь с первым изделием</li></ul></button>
+      <button type="button" class="tier" role="radio" aria-checked="false" data-t="team"><h3 data-i="t3">Цех</h3><div class="price">$6 900<small data-i="t3s">5 комплектов</small></div><ul><li data-i="t3a">5 комплектов очков</li><li data-i="t3b">Studio для команды инженеров</li><li data-i="t3c">Перенос первых трёх изделий под ключ</li></ul></button>
+    </div>
+    <p class="note" data-i="pn" style="margin-bottom:20px">Цены ориентировочные. Финальную цену и депозит подтвердим письмом до любой оплаты.</p>
+    <form id="form" novalidate>
+      <div class="f"><label for="f-name" data-i="l1">Имя *</label><input id="f-name" name="name" autocomplete="name" required maxlength="120"></div>
+      <div class="f"><label for="f-email">Email *</label><input id="f-email" name="email" type="email" autocomplete="email" required maxlength="160"></div>
+      <div class="f"><label for="f-company" data-i="l2">Компания</label><input id="f-company" name="company" autocomplete="organization" maxlength="160"></div>
+      <div class="f"><label for="f-role" data-i="l3">Должность</label><input id="f-role" name="role" autocomplete="organization-title" maxlength="120"></div>
+      <div class="f"><label for="f-use" data-i="l4">Для чего нужны очки</label><select id="f-use" name="use"><option value="assembly" data-i="o1">Сборка на производстве</option><option value="service" data-i="o2">Сервис и ремонт</option><option value="training" data-i="o3">Обучение персонала</option><option value="education" data-i="o4">Колледж или кружок</option><option value="other" data-i="o5">Другое</option></select></div>
+      <div class="f"><label for="f-qty" data-i="l5">Сколько комплектов</label><input id="f-qty" name="qty" type="number" min="1" max="500" value="1" inputmode="numeric"></div>
+      <div class="f w"><label for="f-note" data-i="l6">Какие изделия хотите собирать</label><textarea id="f-note" name="note" maxlength="1500" data-ph="ph"></textarea></div>
+      <div class="f w"><label class="consent" for="f-ok"><input id="f-ok" type="checkbox" required><span data-i="l7">Согласен получать письма о запуске Stark. Отписаться можно в любой момент.</span></label></div>
+      <div class="sub"><button class="btn pri" type="submit" id="f-send" data-i="sb">Забронировать</button><span class="msg" id="f-msg" role="status" aria-live="polite"></span></div>
+      <div class="done"><h3 data-i="d1">Бронь принята</h3><div class="code" id="d-code">STK-0000</div><p class="lead" data-i="d2">Сохраните код брони. Мы напишем на вашу почту, когда откроем предзаказ, и подтвердим цену до любой оплаты.</p><div><button type="button" class="btn" id="d-again" data-i="d3">Изменить заявку</button></div></div>
+    </form>
+    <div class="admin" id="admin">
+      <div class="top"><h3 data-i="a1">Заявки (видно только владельцу)</h3><span id="a-count" class="note"></span><button type="button" class="btn" id="a-copy" data-i="a2">Копировать CSV</button></div>
+      <div class="scroll"><table><thead><tr><th data-i="a3">Дата</th><th data-i="a4">Имя</th><th>Email</th><th data-i="a5">Компания</th><th data-i="a6">Тариф</th><th data-i="a7">Кол-во</th><th data-i="a8">Задача</th></tr></thead><tbody id="a-rows"></tbody></table></div>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="faq">
+  <div class="wrap faq">
+    <h2 data-i="q0">Частые вопросы</h2>
+    <div>
+      <details open><summary data-i="q1">Очки уже можно купить?</summary><p data-i="a1x">Пока нет. Мы собираем лист ожидания и брони на первую партию. Оплату не берём, пока не объявим цену, депозит и сроки. Бронь можно отменить одним письмом.</p></details>
+      <details><summary data-i="q2">Когда начнутся поставки?</summary><p data-i="a2x">Сроки объявим сначала тем, кто оставил бронь. Брони обрабатываем в порядке очереди, поэтому ранняя заявка даёт место в первой партии.</p></details>
+      <details><summary data-i="q3">Какие файлы нужны?</summary><p data-i="a3x">Сборка в STEP или GLB с деревом деталей. Подходит экспорт из SolidWorks, КОМПАС-3D, Fusion 360, Inventor, FreeCAD и других систем.</p></details>
+      <details><summary data-i="q4">Нужен программист, чтобы сделать инструкцию?</summary><p data-i="a4x">Нет. Studio сам предлагает порядок сборки, инженер меняет шаги мышкой и пишет подсказки. Пакет .stark собирается одной кнопкой.</p></details>
+      <details><summary data-i="q5">Работает в перчатках и без интернета?</summary><p data-i="a5x">Без интернета да: пакет хранится в самих очках. Жесты распознаются камерами; в толстых перчатках и при слабом свете точность ниже, поэтому шаги можно листать и кнопками.</p></details>
+      <details><summary data-i="q6">Можно попробовать до покупки?</summary><p data-i="a6x">Да. Участникам листа ожидания проводим онлайн-демо, а для тарифов «Пилот» и «Цех» переносим одно ваше изделие в Stark до оплаты.</p></details>
+    </div>
+  </div>
+</section>
+
+<section class="band end">
+  <div class="wrap">
+    <h2 data-i="e1" style="max-width:18ch">Соберите следующее изделие без бумажной схемы</h2>
+    <a class="btn pri" href="#preorder" data-i="e2">Забронировать очки</a>
+  </div>
+</section>
+</main>
+<footer><div class="wrap"><span>© 2026 Stark</span><span data-i="ft">AR-инструкции по сборке из CAD</span></div></footer>
+
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+{
+/* ---------- i18n ---------- */
+const EN={n1:"How it works",n2:"Use cases",n3:"Preorder",n4:"FAQ",n5:"Reserve",
+c0:"Hand and space tracking cameras",c1:"Waveguide display: step, part, torque",c2:"Titanium frame, gestures without controllers",
+h1:"Assembly instructions right before your eyes",h2:"Stark AR glasses turn a CAD model into a step-by-step 3D assembly on your workbench. Hands free, no more paper drawings.",h3:"Reserve your glasses",h4:"How it works",
+f1:"<b>STEP or GLB</b> in",f2:"<b>3D model</b> anchored to the bench",f3:"<b>Hand gestures</b> instead of buttons",cc:"Concept render. The production design may differ.",
+w1:"From CAD file to glasses in one evening",w2:"An engineer prepares the instruction once on a computer. The assembler sees it in the glasses: the part is highlighted, the insertion path shown, fasteners and torque labelled.",
+s1t:"Upload the assembly",s1p:"STEP or GLB straight from your CAD. Part tree, names and colours are kept.",s2t:"Studio proposes the order",s2p:"The planner disassembles the model in reverse with collision checks. The engineer edits steps and writes short hints.",s3t:"Assemble in the glasses",s3p:"The .stark package loads over USB or Wi-Fi. The model sits on the bench, steps flip with a gesture, a pinch explodes the parts.",
+cap:"Stark Studio, working version of the step editor",b1:"What the assembler sees",b2:"Only what the current step needs. No side screen, no scrolling a PDF with dirty gloves.",
+k1t:"Part highlighted, path shown",k1p:"The model sits on the bench at the right scale. The current part is coloured, an arrow shows where it goes.",k2t:"Fasteners and torque",k2p:"Bolt, count, tool and torque in N·m on every step.",k3t:"Explode with one gesture",k3p:"A pinch pulls the unit apart to reveal hidden parts. Rotate and scale by hand.",k4t:"Three languages",k4p:"Hints in Russian, Kazakh and English in one package.",k5t:"Works offline",k5p:"Heavy computing happens in Studio. The glasses only need the finished package, no internet on the line.",
+u1:"Where Stark pays off first",u2:"Wherever there are many products and instructions change faster than drawings can be printed.",u3t:"Low-volume assembly",u3p:"A new product on the line without a week of training. <em>Instructions ready the day the CAD arrives.</em>",u4t:"Service and repair",u4p:"Take a unit apart and back together on site. <em>Order, fasteners and torque always at hand.</em>",u5t:"Onboarding",u5p:"New hires assemble on their own from day one. <em>No supervisor over the shoulder.</em>",u6t:"Colleges and clubs",u6p:"Robotics, gearboxes, machines. <em>Students see how a unit works inside.</em>",
+p1:"Reserve a place in the first batch",p2:"We are not taking payment yet. A reservation is free and non-binding: when preorders open, you hear first and decide whether to confirm.",
+t1:"Waitlist",t1a:"Launch news",t1b:"Invitation to an online demo",t1c:"No commitment",tg:"Early price",t2:"Pilot",t2s:"per kit",t2a:"Stark glasses and compute unit",t2b:"Stark Studio for 12 months",t2c:"Help with your first product",t3:"Shop floor",t3s:"5 kits",t3a:"5 glasses kits",t3b:"Studio for your engineering team",t3c:"First three products set up for you",pn:"Prices are indicative. We confirm the final price and deposit by email before any payment.",
+l1:"Name *",l2:"Company",l3:"Job title",l4:"What the glasses are for",o1:"Production assembly",o2:"Service and repair",o3:"Staff training",o4:"College or club",o5:"Other",l5:"Number of kits",l6:"What products you want to assemble",l7:"I agree to receive emails about the Stark launch. Unsubscribe any time.",sb:"Reserve",
+d1:"Reservation received",d2:"Keep your reservation code. We will email you when preorders open and confirm the price before any payment.",d3:"Edit reservation",
+a1:"Reservations (visible to the owner only)",a2:"Copy CSV",a3:"Date",a4:"Name",a5:"Company",a6:"Tier",a7:"Qty",a8:"Use",
+q0:"Questions",q1:"Can I buy the glasses now?",a1x:"Not yet. We are collecting a waitlist and reservations for the first batch. We take no payment until we announce price, deposit and dates. Cancel a reservation with one email.",q2:"When does shipping start?",a2x:"Reservation holders hear the dates first. Reservations are handled in order, so an early one secures a place in the first batch.",q3:"What files do I need?",a3x:"An assembly in STEP or GLB with a part tree. Exports from SolidWorks, KOMPAS-3D, Fusion 360, Inventor, FreeCAD and others work.",q4:"Do I need a programmer to make an instruction?",a4x:"No. Studio proposes the assembly order, the engineer rearranges steps with the mouse and writes hints. The .stark package builds with one button.",q5:"Does it work with gloves and offline?",a5x:"Offline, yes: the package lives on the glasses. Gestures are read by cameras; thick gloves and poor light reduce accuracy, so steps can also be flipped with buttons.",q6:"Can I try before buying?",a6x:"Yes. Waitlist members get an online demo, and for Pilot and Shop floor we bring one of your products into Stark before payment.",
+e1:"Build your next product without a paper drawing",e2:"Reserve your glasses",ft:"AR assembly instructions from CAD",ph:"For example: gearbox, 40 parts, 20 units a month"};
+const PH_RU="Например: редуктор, 40 деталей, 20 штук в месяц";
+const RU={};
+document.querySelectorAll("[data-i]").forEach(el=>{RU[el.dataset.i]=el.innerHTML});
+const MSG={ru:{req:"Заполните имя, email и согласие.",mail:"Проверьте email.",send:"Отправляем…",fail:"Не удалось сохранить заявку. Попробуйте ещё раз.",nodb:"Отправка работает, когда вы вошли в аккаунт на странице. Иначе напишите нам через раздел «Вопросы».",count:n=>"Всего: "+n,copied:"Скопировано",tiers:{waitlist:"Лист ожидания",pilot:"Пилот",team:"Цех"}},
+en:{req:"Please fill in name, email and consent.",mail:"Please check the email.",send:"Sending…",fail:"Could not save the reservation. Please try again.",nodb:"Submitting works when you are signed in on this page.",count:n=>"Total: "+n,copied:"Copied",tiers:{waitlist:"Waitlist",pilot:"Pilot",team:"Shop floor"}}};
+let lang="ru";
+try{if(localStorage.getItem("stark-lang")==="en")lang="en"}catch(e){}
+const note=document.getElementById("f-note");
+function setLang(l){
+  lang=l;document.documentElement.lang=l;
+  document.querySelectorAll("[data-i]").forEach(el=>{const k=el.dataset.i;const v=l==="en"?EN[k]:RU[k];if(v!=null)el.innerHTML=v});
+  note.placeholder=l==="en"?EN.ph:PH_RU;
+  document.getElementById("lang-ru").setAttribute("aria-pressed",l==="ru");
+  document.getElementById("lang-en").setAttribute("aria-pressed",l==="en");
+  try{localStorage.setItem("stark-lang",l)}catch(e){}
+  drawHud&&drawHud();
+}
+let drawHud=null;
+document.getElementById("lang-ru").onclick=()=>setLang("ru");
+document.getElementById("lang-en").onclick=()=>setLang("en");
+
+/* ---------- spotlight cards ---------- */
+document.querySelectorAll(".card").forEach(c=>c.addEventListener("pointermove",e=>{const r=c.getBoundingClientRect();c.style.setProperty("--mx",(e.clientX-r.left)+"px");c.style.setProperty("--my",(e.clientY-r.top)+"px")}));
+
+/* ---------- tiers ---------- */
+let tier="pilot";
+const tierBtns=[...document.querySelectorAll(".tier")];
+function pickTier(t){tier=t;tierBtns.forEach(b=>b.setAttribute("aria-checked",b.dataset.t===t))}
+tierBtns.forEach((b,i)=>{b.onclick=()=>pickTier(b.dataset.t);b.onkeydown=e=>{if(e.key==="ArrowRight"||e.key==="ArrowLeft"){const n=tierBtns[(i+(e.key==="ArrowRight"?1:2))%3];n.focus();pickTier(n.dataset.t)}}});
+
+/* ---------- form + storage ---------- */
+const SB={url:"https://ievyydstoffcxfmcuzxr.supabase.co",key:"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Imlldnl5ZHN0b2ZmY3hmbWN1enhyIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY2NTE0NzUsImV4cCI6MjExMjIyNzQ3NX0.f7ltXaY0P2SEAp_OrVM8yLMlMpSsQwEp0JrX-ZjrlCc",table:"stark_signups"}; /* filled in for the public build */
+const form=document.getElementById("form"),msg=document.getElementById("f-msg"),send=document.getElementById("f-send");
+let db=null,user=null,uid=null;
+const say=(t,err)=>{msg.textContent=t||"";msg.className="msg"+(err?" err":"")};
+const codeOf=id=>"STK-"+(id||"").replace(/[^a-z0-9]/gi,"").slice(-4).toUpperCase().padStart(4,"0");
+const val=id=>document.getElementById(id).value.trim();
+function fill(d){if(!d)return;[["f-name","name"],["f-email","email"],["f-company","company"],["f-role","role"],["f-use","use"],["f-qty","qty"],["f-note","note"]].forEach(([i,k])=>{if(d[k]!=null)document.getElementById(i).value=d[k]});if(d.tier)pickTier(d.tier);document.getElementById("f-ok").checked=true}
+form.addEventListener("submit",async e=>{
+  e.preventDefault();
+  if(!val("f-name")||!val("f-email")||!document.getElementById("f-ok").checked)return say(MSG[lang].req,1);
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val("f-email")))return say(MSG[lang].mail,1);
+  const rec={name:val("f-name"),email:val("f-email"),company:val("f-company"),role:val("f-role"),use:val("f-use"),qty:Math.max(1,Math.min(500,parseInt(val("f-qty"))||1)),note:val("f-note"),tier,lang,createdAt:new Date().toISOString()};
+  send.disabled=true;say(MSG[lang].send);
+  try{
+    let id;
+    if(SB.url){id=(crypto.randomUUID?crypto.randomUUID():String(Date.now())+Math.random().toString(16).slice(2));const r=await fetch(SB.url+"/rest/v1/"+SB.table,{method:"POST",headers:{"Content-Type":"application/json",apikey:SB.key,Authorization:"Bearer "+SB.key,Prefer:"return=minimal"},body:JSON.stringify({id,name:rec.name,email:rec.email,company:rec.company,role:rec.role,use_case:rec.use,qty:rec.qty,note:rec.note,tier:rec.tier,lang:rec.lang})});if(!r.ok)throw 0}
+    else if(db&&uid){await db.doc("signups/"+uid).set(rec);id=uid}
+    else{say(MSG[lang].nodb,1);send.disabled=false;return}
+    document.getElementById("d-code").textContent=codeOf(id);
+    form.classList.add("ok");say("");
+  }catch(err){say(MSG[lang].fail,1)}
+  send.disabled=false;
+});
+document.getElementById("d-again").onclick=()=>form.classList.remove("ok");
+
+let rows=[];
+function renderAdmin(){
+  const tb=document.getElementById("a-rows");tb.textContent="";
+  document.getElementById("a-count").textContent=MSG[lang].count(rows.length);
+  rows.forEach(d=>{const tr=document.createElement("tr");[(d.createdAt||"").slice(0,16).replace("T"," "),d.name,d.email,d.company,MSG[lang].tiers[d.tier]||d.tier,d.qty,d.use].forEach(v=>{const td=document.createElement("td");td.textContent=v==null?"":String(v);tr.appendChild(td)});tb.appendChild(tr)});
+}
+document.getElementById("a-copy").onclick=async()=>{
+  const q=v=>'"'+String(v??"").replace(/"/g,'""')+'"';
+  const csv=["createdAt,name,email,company,role,tier,qty,use,note,lang",...rows.map(d=>[d.createdAt,d.name,d.email,d.company,d.role,d.tier,d.qty,d.use,d.note,d.lang].map(q).join(","))].join("\n");
+  try{await navigator.clipboard.writeText(csv);document.getElementById("a-count").textContent=MSG[lang].copied}catch(e){}
+};
+(async()=>{
+  if(!window.claude?.use)return;
+  try{[db,user]=await Promise.all([claude.use("db"),claude.use("user")]);uid=user?await user.id():null}catch(e){return}
+  if(db&&uid){try{const s=await db.doc("signups/"+uid).get();if(s.exists){fill(s.data());document.getElementById("d-code").textContent=codeOf(uid);form.classList.add("ok")}}catch(e){}}
+  let owner=false;try{owner=user&&await user.isOwner()}catch(e){}
+  if(owner&&db){document.getElementById("admin").classList.add("on");db.collection("signups").orderBy("createdAt","desc").onSnapshot(s=>{rows=s.docs.map(d=>d.data());renderAdmin()},()=>{})}
+})();
+
+/* ---------- 3D glasses ---------- */
+const stage=document.getElementById("stage");
+const reduce=matchMedia("(prefers-reduced-motion: reduce)").matches;
+function gl(){
+  const T=THREE;
+  const renderer=new T.WebGLRenderer({antialias:true,alpha:true,powerPreference:"high-performance"});
+  renderer.setPixelRatio(Math.min(devicePixelRatio||1,2));
+  renderer.outputEncoding=T.sRGBEncoding;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
+  stage.appendChild(renderer.domElement);
+  const scene=new T.Scene();scene.fog=new T.Fog(0x08090b,3.2,7.5);
+  const camera=new T.PerspectiveCamera(28,1,0.1,50);
+
+  /* studio environment: dark room with light strips for liquid-metal reflections */
+  const env=new T.Scene();
+  env.add(new T.Mesh(new T.BoxGeometry(20,20,20),new T.MeshBasicMaterial({color:0x040405,side:T.BackSide})));
+  const strip=(w,h,c,x,y,z,ry,rx)=>{const m=new T.Mesh(new T.PlaneGeometry(w,h),new T.MeshBasicMaterial({color:c,side:T.DoubleSide}));m.position.set(x,y,z);m.rotation.set(rx||0,ry||0,0);env.add(m)};
+  strip(10,1.6,new T.Color(6,6,6.4),0,8,0,0,Math.PI/2);
+  strip(0.6,9,new T.Color(4,4,4.2),-7,0,3,Math.PI/2);
+  strip(0.35,9,new T.Color(3,3.1,3.3),7,1,-2,-Math.PI/2);
+  strip(0.4,6,new T.Color(3,0.5,0.3),-6,-1,-5,Math.PI/3);
+  strip(3,3,new T.Color(1.2,1.25,1.35),4,3,8,Math.PI);
+  const pm=new T.PMREMGenerator(renderer);scene.environment=pm.fromScene(env,0.03).texture;
+
+  const dir=new T.DirectionalLight(0xffffff,1.2);dir.position.set(2,4,3);scene.add(dir);
+  const rim=new T.PointLight(0xff4a2e,1.4,3);rim.position.set(-1.4,0.3,-1.2);scene.add(rim);
+
+  const g=new T.Group();scene.add(g);
+  const K=0.34; /* frame wrap */
+  const bend=(geo)=>{const p=geo.attributes.position;for(let i=0;i<p.count;i++){const x=p.getX(i);p.setZ(i,p.getZ(i)-K*x*x)}geo.computeVertexNormals();return geo};
+  const L={cx:0.335,a:0.272,b:0.17,n:3.6,cy:0};
+  const se=(u,n)=>Math.pow(Math.max(0,1-Math.pow(Math.abs(u),n)),1/n);
+  /* outer contour */
+  const M=0.05,X=L.cx+L.a+M,pts=[],bot=[];
+  for(let i=0;i<=180;i++){
+    const x=-X+2*X*i/180;let top=-1,bt=1,any=false;
+    for(const s of[-1,1]){const u=(x-s*L.cx)/(L.a+M);if(Math.abs(u)<=1){any=true;const y=(L.b+M)*se(u,L.n);top=Math.max(top,L.cy+y+0.012*s*0);bt=Math.min(bt,L.cy-y)}}
+    const brow=0.215-0.06*x*x,w=Math.min(1,Math.max(0,(X-0.02-Math.abs(x))/0.09));
+    if(!any){top=brow;bt=0}
+    top=top+(Math.max(top,brow)-top)*w;
+    pts.push(new T.Vector2(x,top));bot.push(new T.Vector2(x,bt));
+  }
+  const shape=new T.Shape([...pts,...bot.reverse()]);
+  const lensPts=(s,sh)=>{const a=[];for(let i=0;i<96;i++){const t=i/96*Math.PI*2,c=Math.cos(t),si=Math.sin(t);const r=1/Math.pow(Math.pow(Math.abs(c),L.n)+Math.pow(Math.abs(si),L.n),1/L.n);a.push(new T.Vector2(s*L.cx+(L.a-sh)*r*c,L.cy+(L.b-sh)*r*si))}return a};
+  shape.holes=[-1,1].map(s=>new T.Path(lensPts(s,0)));
+  const metal=new T.MeshPhysicalMaterial({color:0x6c717a,metalness:1,roughness:0.24,clearcoat:0.6,clearcoatRoughness:0.2,envMapIntensity:1.25});
+  const dark=new T.MeshPhysicalMaterial({color:0x15171b,metalness:0.6,roughness:0.35,clearcoat:1,clearcoatRoughness:0.1});
+  const frame=new T.Mesh(bend(new T.ExtrudeGeometry(shape,{depth:0.045,bevelEnabled:true,bevelThickness:0.014,bevelSize:0.012,bevelSegments:4,curveSegments:24,steps:1})),metal);
+  g.add(frame);
+  /* lenses */
+  const lensMat=new T.MeshPhysicalMaterial({color:0x0c1218,metalness:0.2,roughness:0.03,transparent:true,opacity:0.72,clearcoat:1,envMapIntensity:2.2});
+  [-1,1].forEach(s=>{const sh=new T.Shape(lensPts(s,-0.004));const m=new T.Mesh(bend(new T.ExtrudeGeometry(sh,{depth:0.012,bevelEnabled:false,curveSegments:24})),lensMat);m.position.z=0.018;g.add(m)});
+  /* red accent line on brow */
+  const accPts=[];for(let i=0;i<=40;i++){const x=-0.5+i/40;accPts.push(new T.Vector3(x,0.205-0.06*x*x+0.012,0.06-K*x*x+0.012))}
+  g.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(accPts),80,0.0045,8,false),new T.MeshStandardMaterial({color:0xff4a2e,emissive:0xff3a1e,emissiveIntensity:1.6,roughness:0.3})));
+  /* sensors */
+  const sensor=(x,y,r)=>{const z=0.062-K*x*x;const ring=new T.Mesh(new T.CylinderGeometry(r*1.45,r*1.45,0.012,32),dark);ring.rotation.x=Math.PI/2;ring.position.set(x,y,z);g.add(ring);
+    const gl2=new T.Mesh(new T.SphereGeometry(r,24,16,0,Math.PI*2,0,Math.PI/2),new T.MeshPhysicalMaterial({color:0x05070a,metalness:0.3,roughness:0.02,clearcoat:1,envMapIntensity:3}));gl2.rotation.x=Math.PI/2;gl2.scale.set(1,0.35,1);gl2.position.set(x,y,z+0.006);g.add(gl2)};
+  sensor(-0.6,0.125,0.022);sensor(0.6,0.125,0.022);sensor(0,0.14,0.016);
+  /* temples */
+  const ts=new T.Shape();ts.moveTo(0,0.06);ts.lineTo(0.12,0.07);ts.quadraticCurveTo(0.42,0.072,0.55,0.03);ts.lineTo(0.98,0.018);ts.quadraticCurveTo(1.12,0.012,1.16,-0.1);ts.quadraticCurveTo(1.17,-0.14,1.14,-0.14);ts.quadraticCurveTo(1.1,-0.07,0.98,-0.012);ts.lineTo(0.55,-0.012);ts.quadraticCurveTo(0.42,-0.055,0.12,-0.06);ts.lineTo(0,-0.05);ts.closePath();
+  const tg=new T.ExtrudeGeometry(ts,{depth:0.03,bevelEnabled:true,bevelThickness:0.008,bevelSize:0.007,bevelSegments:3,curveSegments:16});
+  [-1,1].forEach(s=>{const m=new T.Mesh(tg,metal);m.rotation.y=Math.PI/2;m.position.set(s*(X-0.012)-(s>0?0.03:0),0.06,0.02-K*X*X);m.rotation.y=Math.PI/2+s*-0.04;g.add(m);
+    const led=new T.Mesh(new T.BoxGeometry(0.004,0.008,0.16),new T.MeshStandardMaterial({color:0xff4a2e,emissive:0xff3a1e,emissiveIntensity:2}));led.position.set(s*(X+0.012),0.075,-0.32-K*X*X);g.add(led)});
+  /* nose pads */
+  [-1,1].forEach(s=>{const p=new T.Mesh(new T.SphereGeometry(0.028,16,12),new T.MeshPhysicalMaterial({color:0x2b2f36,roughness:0.5,transparent:true,opacity:0.85}));p.scale.set(0.6,1,0.4);p.position.set(s*0.075,-0.05,-0.03);g.add(p)});
+  /* HUD in right lens */
+  const cv=document.createElement("canvas");cv.width=640;cv.height=400;const cx=cv.getContext("2d");
+  const tex=new T.CanvasTexture(cv);tex.encoding=T.sRGBEncoding;
+  const steps={ru:[["Основание","—","Поставьте на стол"],["Подшипник 6201","—","Запрессуйте до упора"],["Вал","—","Вставьте в подшипник"],["Шестерня Z40","Шпонка 5×5","Совместите паз"],["Корпус","Болт M5×12 ×4","4,0 Н·м"],["Кронштейн ×2","Болт M4×16 ×4","2,5 Н·м"],["Крышка корпуса","Болт M6×58 ×4","6,0 Н·м"],["Маховик","Гайка M8","9,0 Н·м"]],
+    en:[["Base","—","Place on the bench"],["Bearing 6201","—","Press fully home"],["Shaft","—","Insert into bearing"],["Gear Z40","Key 5×5","Align the slot"],["Housing","Bolt M5×12 ×4","4.0 N·m"],["Bracket ×2","Bolt M4×16 ×4","2.5 N·m"],["Housing cover","Bolt M6×58 ×4","6.0 N·m"],["Flywheel","Nut M8","9.0 N·m"]]};
+  let si=5;
+  drawHud=()=>{const S=steps[lang],s=S[si],c="143,233,255";cx.clearRect(0,0,640,400);
+    cx.strokeStyle=`rgba(${c},.55)`;cx.lineWidth=3;cx.beginPath();cx.roundRect?cx.roundRect(20,20,600,360,28):cx.rect(20,20,600,360);cx.stroke();
+    cx.fillStyle=`rgba(${c},.95)`;cx.font="700 34px Manrope, sans-serif";cx.fillText((lang==="en"?"STEP ":"ШАГ ")+String(si+1).padStart(2,"0")+" / 08",56,82);
+    cx.font="600 40px Manrope, sans-serif";cx.fillStyle="rgba(235,250,255,.98)";cx.fillText(s[0],56,150);
+    cx.font="500 30px Manrope, sans-serif";cx.fillStyle=`rgba(${c},.85)`;cx.fillText(s[1],56,200);
+    cx.fillStyle="rgba(255,140,110,.95)";cx.fillText(s[2],56,246);
+    /* iso part */
+    cx.strokeStyle=`rgba(${c},.9)`;cx.lineWidth=3;const ox=480,oy=170;
+    cx.beginPath();cx.moveTo(ox-70,oy);cx.lineTo(ox,oy-34);cx.lineTo(ox+70,oy);cx.lineTo(ox,oy+34);cx.closePath();cx.moveTo(ox-70,oy);cx.lineTo(ox-70,oy+40);cx.lineTo(ox,oy+74);cx.lineTo(ox+70,oy+40);cx.lineTo(ox+70,oy);cx.moveTo(ox,oy+34);cx.lineTo(ox,oy+74);cx.stroke();
+    cx.setLineDash([8,8]);cx.beginPath();cx.moveTo(ox,oy-48);cx.lineTo(ox,oy-110);cx.stroke();cx.setLineDash([]);
+    /* progress */
+    for(let i=0;i<8;i++){cx.fillStyle=i<=si?`rgba(${c},.95)`:`rgba(${c},.22)`;cx.fillRect(56+i*66,316,56,8)}
+    tex.needsUpdate=true};
+  drawHud();document.fonts&&document.fonts.ready.then(()=>drawHud());
+  const hg=new T.PlaneGeometry(0.4,0.25,24,1);
+  const hud=new T.Mesh(bend(hg),new T.MeshBasicMaterial({map:tex,transparent:true,blending:T.AdditiveBlending,depthWrite:false,toneMapped:false}));
+  hud.position.set(0,0,0.034);hg.translate(0,0,0);
+  const hp=hg.attributes.position;for(let i=0;i<hp.count;i++){const x=hp.getX(i)+0.335;hp.setX(i,x);hp.setZ(i,-K*x*x)}hp.needsUpdate=true;
+  hud.position.y=-0.005;g.add(hud);
+  /* dotted floor */
+  const NX=110,NZ=60,fp=new Float32Array(NX*NZ*3);
+  for(let i=0;i<NX;i++)for(let j=0;j<NZ;j++){const k=(i*NZ+j)*3;fp[k]=(i-NX/2)*0.07;fp[k+1]=-0.42;fp[k+2]=-j*0.07+1.4}
+  const fg=new T.BufferGeometry();fg.setAttribute("position",new T.BufferAttribute(fp,3));
+  const floor=new T.Points(fg,new T.PointsMaterial({color:0x4a4f58,size:0.012,sizeAttenuation:true}));scene.add(floor);
+  /* layout */
+  let W=1,H=1,wide=true;
+  const target=new T.Vector3();
+  const size=()=>{W=stage.clientWidth;H=stage.clientHeight;renderer.setSize(W,H,false);camera.aspect=W/H;wide=W>=900;
+    const fit=wide?3.5:Math.max(2.6,1.5/(0.4987*camera.aspect));camera.position.set(0,0.22,fit);
+    target.set(wide?-0.4:0.05,wide?-0.2:-0.02,0);camera.lookAt(target);camera.updateProjectionMatrix()};
+  const ro=new ResizeObserver(()=>{size();loop()});ro.observe(stage);size();
+  /* callouts */
+  const anchors=[new T.Vector3(0.6,0.125,0.07-K*0.36),new T.Vector3(0.43,0.06,0.04-K*0.18),new T.Vector3(-0.66,0.08,-0.55)];
+  const offs=[[-30,-95],[30,165],[-40,-70]];
+  const calls=[0,1,2].map(i=>document.getElementById("call"+i));
+  const v=new T.Vector3();
+  const placeCalls=()=>{calls.forEach((c,i)=>{if(!wide){c.classList.remove("on");return}v.copy(anchors[i]).applyMatrix4(g.matrixWorld).project(camera);
+    const x=(v.x+1)/2*W,y=(1-v.y)/2*H;const[dx,dy]=offs[i];c.style.transform=`translate(${x}px,${y}px)`;
+    const sp=c.querySelector("span");let lx=dx<0?dx-sp.offsetWidth:dx;lx=Math.max(16-x,Math.min(W-16-x-sp.offsetWidth,lx));sp.style.left=lx+"px";sp.style.top=(dy-sp.offsetHeight/2)+"px";
+    c.querySelector("path").setAttribute("d",`M0 0L${dx*0.6} ${dy}L${dx} ${dy}`)})};
+  /* motion */
+  let px=0,py=0,tx=0,ty=0,vis=true,t0=performance.now();
+  addEventListener("pointermove",e=>{tx=e.clientX/innerWidth-0.5;ty=e.clientY/innerHeight-0.5},{passive:true});
+  new IntersectionObserver(es=>{vis=es[0].isIntersecting;if(vis)loop()}).observe(stage);
+  let last=0,raf=0;
+  setInterval(()=>{if(!reduce&&vis){si=(si+1)%8;drawHud()}},2600);
+  const frameFn=(now)=>{raf=0;const t=(now-t0)/1000;
+    const intro=reduce?1:Math.min(1,t/2.2),e=1-Math.pow(1-intro,3);
+    px+=(tx-px)*0.05;py+=(ty-py)*0.05;
+    g.rotation.y=-0.62+(1-e)*-0.9+(reduce?0:Math.sin(t*0.35)*0.16)+px*0.35;
+    g.rotation.x=0.1+py*0.12;g.position.y=reduce?0:Math.sin(t*0.8)*0.012;
+    if(!reduce){for(let i=0;i<NX;i++)for(let j=0;j<NZ;j++){const k=(i*NZ+j)*3;fp[k+1]=-0.42+Math.sin(i*0.25+t*0.9)*Math.cos(j*0.3+t*0.6)*0.025}fg.attributes.position.needsUpdate=true}
+    renderer.render(scene,camera);g.updateMatrixWorld();placeCalls();
+    if(t>1.6)calls.forEach(c=>wide&&c.classList.add("on"));
+    if(vis&&!reduce)loop()};
+  function loop(){if(!raf)raf=requestAnimationFrame(frameFn)}
+  loop();
+}
+try{if(window.THREE)gl();else throw 0}catch(e){console.warn("3d",e&&e.message||e);stage.classList.add("nogl");document.querySelector(".hero").classList.add("nogl")}
+if(lang!=="ru")setLang(lang);else note.placeholder=PH_RU;
+}
+</script>
+</body>
+</html>
