@@ -432,7 +432,7 @@ function rig(el){const renderer=new T.WebGLRenderer({antialias:true,alpha:true,p
   const g=buildPhone();scene.add(g);return{renderer,scene,g}}
 
 function hero(){
-  const stage=$("stage"),{renderer,scene,g}=rig(stage);if(location.hash==="#dbg")window.__rig={renderer,scene,g,T};const camera=new T.PerspectiveCamera(22,1,0.1,50);let W=1,H=1;
+  const stage=$("stage"),{renderer,scene,g}=rig(stage);const camera=new T.PerspectiveCamera(22,1,0.1,50);let W=1,H=1;
   const size=()=>{W=stage.clientWidth;H=stage.clientHeight;renderer.setSize(W,H,false);camera.aspect=W/H;const d=Math.max(1.62/(0.3888*0.86),1.05/(0.3888*camera.aspect*0.86));camera.position.set(0,0,d);camera.lookAt(0,0,0);camera.updateProjectionMatrix()};
   const stills=()=>{const shots=[{r:[0,0,0],c:[0.95,0.75,-1.2],t:[0.36,0.36,-0.04],f:22},{r:[0,0,0],c:[-1.0,1.2,-0.85],t:[-0.1,0.56,0],f:20},{r:[0,0,0],c:[1.5,0.15,2.5],t:[-0.42,0.22,0],f:24},{r:[0,0,0],c:[0.5,-1.9,-1.7],t:[0.25,0.12,0],f:22},{r:[0,0,1.5708],c:[0.25,1.0,-2.3],t:[0,0.02,0],f:20},{r:[0,0,0],c:[0.62,0.44,-0.95],t:[0.12,0.385,-0.04],f:22}];
     const pr=renderer.getPixelRatio(),rot=g.rotation.clone();renderer.setPixelRatio(1);
