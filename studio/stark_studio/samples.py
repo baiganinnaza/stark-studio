@@ -5,9 +5,13 @@
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
+from OCP.BRep import BRep_Builder
 from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+from OCP.BRepBuilderAPI import BRepBuilderAPI_Transform
+from OCP.TopoDS import TopoDS_Compound
 from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox, BRepPrimAPI_MakeCylinder
 from OCP.gp import gp_Ax1, gp_Ax2, gp_Dir, gp_Pnt, gp_Trsf, gp_Vec
 from OCP.IFSelect import IFSelect_RetDone
@@ -150,6 +154,90 @@ def write_sample_step(path: str | Path) -> Path:
     status = w.Write(str(path))
     if status != IFSelect_RetDone:
         raise RuntimeError(f"STEP write failed: {status}")
+    return path
+
+
+def _scaled(shape, s: float):
+    if s == 1.0:
+        return shape
+    t = gp_Trsf()
+    t.SetScale(gp_Pnt(0, 0, 0), s)
+    return BRepBuilderAPI_Transform(shape, t, True).Shape()
+
+
+def write_stand_step(path: str | Path, nx: int = 6, ny: int = 4, scales=(1.0, 0.85)) -> Path:
+    """Большая тестовая сборка «Стенд редукторов»: плита + nx×ny редукторных модулей по 16 деталей.
+
+    6×4 = 385 деталей, как реальный узел на 300–400 деталей. Модули через один уменьшены до 0.85,
+    часть повёрнута на 90°: больше разных форм и направлений. Соседние модули стоят в 30–50 мм друг
+    от друга, поэтому сборка проверяет, что болты сбоку не «упираются» в соседний модуль.
+    """
+    path = Path(path)
+    pitch_x, pitch_y = 160.0, 130.0
+    width, depth = nx * pitch_x, ny * pitch_y
+    mods = []  # (x, y, масштаб, поворот)
+    for i in range(nx):
+        for j in range(ny):
+            s = scales[(i + j) % len(scales)]
+            rot = 90.0 if (j % 2 and s != 1.0) else 0.0
+            mods.append((-width / 2 + pitch_x * (i + 0.5), -depth / 2 + pitch_y * (j + 0.5), s, rot))
+
+    # плита: верх на z=10, как у основания одиночного модуля, с глухими отверстиями под болты и валы
+    plate = _box(-width / 2, -depth / 2, -10, width, depth, 20)
+    holes = TopoDS_Compound()
+    bb = BRep_Builder()
+    bb.MakeCompound(holes)
+    for x, y, s, rot in mods:
+        c, sn = math.cos(math.radians(rot)), math.sin(math.radians(rot))
+        for bx, by in BOLT_XY:
+            hx, hy = (bx * c - by * sn) * s, (bx * sn + by * c) * s
+            bb.Add(holes, _cyl(x + hx, y + hy, 10 - 8 * s, (3.0 + CLEAR) * s, 9 * s))
+        bb.Add(holes, _cyl(x, y, 10 - 5 * s, (6.0 + CLEAR) * s, 6 * s))
+    plate = BRepAlgoAPI_Cut(plate, holes).Shape()
+
+    app = XCAFApp_Application.GetApplication_s()
+    doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
+    app.InitDocument(doc)
+    st = XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+    ct = XCAFDoc_DocumentTool.ColorTool_s(doc.Main())
+    assy = st.NewShape()
+    TDataStd_Name.Set_s(assy, TCollection_ExtendedString("Стенд редукторов"))
+    lab = st.AddShape(plate, False)
+    TDataStd_Name.Set_s(lab, TCollection_ExtendedString("Плита стенда"))
+    ct.SetColor(lab, Quantity_Color(0.4, 0.42, 0.45, Quantity_TOC_RGB), XCAFDoc_ColorSurf)
+    st.AddComponent(assy, lab, TopLoc_Location(gp_Trsf()))
+
+    shapes = [x for x in build_shapes() if x[0] != "Основание"]
+    labels = {}
+    n = 1
+    for x, y, s, rot in mods:
+        r = gp_Trsf()
+        r.SetRotation(gp_Ax1(gp_Pnt(0, 0, 0), gp_Dir(0, 0, 1)), math.radians(rot))
+        m = gp_Trsf()
+        m.SetTranslation(gp_Vec(x, y, 10 - 10 * s))
+        for name, shape, color, trsfs in shapes:
+            if (name, s) not in labels:
+                nm = name if s == 1.0 else f"{name} (малый)"
+                lab = st.AddShape(_scaled(shape, s), False)
+                TDataStd_Name.Set_s(lab, TCollection_ExtendedString(nm))
+                ct.SetColor(lab, Quantity_Color(*color, Quantity_TOC_RGB), XCAFDoc_ColorSurf)
+                labels[(name, s)] = (lab, nm)
+            lab, nm = labels[(name, s)]
+            for t in trsfs:
+                # форма уже уменьшена в своих координатах, поэтому и сдвиг экземпляра уменьшаем
+                tt = t.Multiplied(gp_Trsf())
+                v = tt.TranslationPart()
+                tt.SetTranslationPart(gp_Vec(v.X() * s, v.Y() * s, v.Z() * s))
+                comp = st.AddComponent(assy, lab, TopLoc_Location(m.Multiplied(r.Multiplied(tt))))
+                TDataStd_Name.Set_s(comp, TCollection_ExtendedString(f"{nm}:{n}"))
+                n += 1
+    st.UpdateAssemblies()
+    w = STEPCAFControl_Writer()
+    w.SetNameMode(True)
+    w.SetColorMode(True)
+    w.Transfer(doc, STEPControl_AsIs)
+    if w.Write(str(path)) != IFSelect_RetDone:
+        raise RuntimeError(f"STEP write failed: {path}")
     return path
 
 

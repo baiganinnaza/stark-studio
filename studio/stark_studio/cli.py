@@ -41,6 +41,7 @@ def main(argv=None):
     p.add_argument("--llm", action="store_true", help="подсказки через LLM (нужен ANTHROPIC_API_KEY или OPENROUTER_API_KEY)")
     g = sub.add_parser("sample", help="записать тестовую STEP-сборку")
     g.add_argument("out", nargs="?", default="gearbox_module.step")
+    g.add_argument("--stand", metavar="NxM", help="большой стенд из N×M модулей (6x4 = 385 деталей)")
     gl = sub.add_parser("glasses", help="очки Rokid по USB: devices | install | send")
     gsub = gl.add_subparsers(dest="gcmd", required=True)
     gsub.add_parser("devices", help="подключённые очки и версия Stark на них")
@@ -57,8 +58,13 @@ def main(argv=None):
         print(f"Stark Studio: http://{a.host}:{a.port}")
         uvicorn.run("stark_studio.server:app", host=a.host, port=a.port)
     elif a.cmd == "sample":
-        from .samples import write_sample_step
-        print(write_sample_step(a.out))
+        if a.stand:
+            from .samples import write_stand_step
+            nx, ny = (int(x) for x in a.stand.lower().split("x"))
+            print(write_stand_step(a.out, nx, ny))
+        else:
+            from .samples import write_sample_step
+            print(write_sample_step(a.out))
     elif a.cmd == "glasses":
         sys.exit(_glasses(a))
     elif a.cmd == "process":
