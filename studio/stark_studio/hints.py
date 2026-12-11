@@ -38,12 +38,25 @@ def template_hint(step: dict, names: dict[str, str], lang: str = "ru") -> str:
     return t[:MAX_LEN]
 
 
+LLM_CHUNK = 40      # шагов в одном запросе: 300 шагов в одном ответе не влезают в max_tokens, JSON обрывался
+LLM_WORKERS = 4
+
+
+def _part_list(pids: list[str], names: dict[str, str]) -> list[str]:
+    """'Кронштейн:3', 'Кронштейн:4' → 'Кронштейн ×2': короче запрос, когда в шаге десятки одинаковых деталей."""
+    counts: dict[str, int] = {}
+    for p in pids:
+        n = base_name(names.get(p, p))
+        counts[n] = counts.get(n, 0) + 1
+    return [n if c == 1 else f"{n} ×{c}" for n, c in counts.items()]
+
+
 def _llm_payload(product: str, steps: list[dict], names: dict[str, str]) -> list[dict]:
     out = []
     for st in steps:
         out.append({
             "key": st["hintKey"],
-            "parts": [names.get(p, p) for p in st["parts"]],
+            "parts": _part_list(st["parts"], names),
             "fasteners": [{"name": f["name"], "qty": f["qty"], "torqueNm": f.get("torqueNm")} for f in st.get("fasteners", [])],
             "tool": st.get("tool") or None,
             "checks": st.get("checks") or [],
@@ -55,10 +68,34 @@ LANG_NAMES = {"ru": "русском", "kk": "казахском", "en": "анг�
 
 
 def llm_hints(product: str, steps: list[dict], names: dict[str, str], lang: str = "ru") -> dict[str, str]:
-    """Сгенерировать подсказки через Claude API. Бросает исключение, если API недоступен."""
+    """Сгенерировать подсказки через Claude API, частями по LLM_CHUNK шагов (параллельно).
+
+    Бросает исключение, только если не удалась ни одна часть; иначе возвращает то, что получилось.
+    """
     import anthropic
+    from concurrent.futures import ThreadPoolExecutor
 
     client = anthropic.Anthropic()
+    chunks = [steps[i:i + LLM_CHUNK] for i in range(0, len(steps), LLM_CHUNK)] or [[]]
+    if len(chunks) == 1:
+        return _llm_chunk(client, product, chunks[0], names, lang)
+    out: dict[str, str] = {}
+    errors: list[Exception] = []
+    with ThreadPoolExecutor(max_workers=LLM_WORKERS) as ex:
+        futs = [ex.submit(_llm_chunk, client, product, c, names, lang) for c in chunks]
+        for f in futs:
+            try:
+                out.update(f.result())
+            except Exception as e:  # noqa: BLE001 - остальные части всё равно пригодятся
+                errors.append(e)
+    if not out and errors:
+        raise errors[0]
+    return out
+
+
+def _llm_chunk(client, product: str, steps: list[dict], names: dict[str, str], lang: str) -> dict[str, str]:
+    import anthropic
+
     payload = _llm_payload(product, steps, names)
     prompt = (
         f"Изделие: {product}.\n"

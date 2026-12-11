@@ -45,6 +45,19 @@ class CollisionWorld:
             m.addSubModel(v.astype(np.float64), g.faces.astype(np.int32))
             m.endModel()
             self.objs[pid] = fcl.CollisionObject(m, fcl.Transform())
+        # AABB всех деталей массивами: широкая фаза считается numpy-векторно, а не циклом по парам
+        self.ids = list(geoms)
+        self.index = {pid: i for i, pid in enumerate(self.ids)}
+        self.lo = np.array([geoms[pid].aabb[0] for pid in self.ids], float).reshape(-1, 3)
+        self.hi = np.array([geoms[pid].aabb[1] for pid in self.ids], float).reshape(-1, 3)
+
+    def overlapping(self, box: np.ndarray, idx: np.ndarray, eps: float = 0.0) -> np.ndarray:
+        """Какие из деталей idx пересекают коробку box (2,3) — как _aabb_overlap, но сразу для всех."""
+        if len(idx) == 0:
+            return idx
+        lo, hi = self.lo[idx], self.hi[idx]
+        m = np.all(box[0] < hi - eps, axis=1) & np.all(lo < box[1] - eps, axis=1)
+        return idx[m]
 
     def collide(self, a: str, offset: np.ndarray, b: str) -> bool:
         oa, ob = self.objs.get(a), self.objs.get(b)
@@ -67,12 +80,14 @@ class CollisionWorld:
 
 def contact_graph(world: "CollisionWorld", gap: float) -> dict[str, set[str]]:
     """Какие детали касаются друг друга (расстояние между сетками ≤ gap мм)."""
-    ids = list(world.geoms)
+    ids = world.ids
     adj = {a: set() for a in ids}
     pad = np.array([[-gap] * 3, [gap] * 3])
     for i, a in enumerate(ids):
-        for b in ids[i + 1:]:
-            if _aabb_overlap(world.geoms[a].aabb + pad, world.geoms[b].aabb) and world.distance(a, b) <= gap:
+        near = world.overlapping(world.geoms[a].aabb + pad, np.arange(i + 1, len(ids)))
+        for j in near:
+            b = ids[j]
+            if world.distance(a, b) <= gap:
                 adj[a].add(b)
                 adj[b].add(a)
     return adj
@@ -82,43 +97,64 @@ def _aabb_overlap(a: np.ndarray, b: np.ndarray, eps: float = 0.0) -> bool:
     return bool(np.all(a[0] < b[1] - eps) and np.all(b[0] < a[1] - eps))
 
 
-def _escape_distance(ga: PartGeom, others: list[PartGeom], d: np.ndarray, margin: float) -> float:
-    """Насколько сдвинуть деталь по d, чтобы её AABB ушёл от всех остальных AABB."""
-    best = 0.0
-    for gb in others:
-        # проекции на направление
-        a_min = np.dot(np.where(d > 0, ga.aabb[0], ga.aabb[1]), d)
-        b_max = np.dot(np.where(d > 0, gb.aabb[1], gb.aabb[0]), d)
-        best = max(best, b_max - a_min)
-    return max(best, 0.0) + margin
+def _escape_distance(ga: PartGeom, lo: np.ndarray, hi: np.ndarray, d: np.ndarray, margin: float) -> float:
+    """Насколько сдвинуть деталь по d, чтобы её AABB ушёл от AABB деталей (lo, hi) — массивы (k,3)."""
+    if len(lo) == 0:
+        return margin
+    a_min = float(np.dot(np.where(d > 0, ga.aabb[0], ga.aabb[1]), d))
+    b_max = np.where(d > 0, hi, lo) @ d
+    return max(float(b_max.max()) - a_min, 0.0) + margin
+
+
+NEAR_PAD = 1.0  # мм: детали ближе этого к габариту детали считаются «соседями», от которых её надо увести
+
+
+def _corridor(world: "CollisionWorld", pid: str, rest: np.ndarray, d: np.ndarray, margin: float) -> float:
+    """Дистанция извлечения: увести деталь по d, пока её AABB не выйдет из AABB соседей (кто её касается
+    или охватывает), плюс запас.
+
+    Раньше деталь надо было увести за габарит ВСЕХ деталей на пути. В большой сборке (несколько модулей
+    на плите) болт, который выкручивается вбок, «проезжал» сквозь соседний модуль в 100 мм от него
+    и считался заблокированным, поэтому порядок шагов ломался (болты ставились раньше корпуса).
+    Столкновения по самому пути по-прежнему проверяются со всеми деталями.
+    """
+    ga = world.geoms[pid]
+    near = world.overlapping(ga.aabb + np.array([[-NEAR_PAD] * 3, [NEAR_PAD] * 3]), rest)
+    return _escape_distance(ga, world.lo[near], world.hi[near], d, margin)
 
 
 def removable(world: CollisionWorld, pid: str, remaining: list[str], d: np.ndarray,
-              margin: float = 5.0) -> float | None:
-    """Возвращает дистанцию извлечения (мм) или None, если по направлению d деталь упирается."""
+              margin: float = 5.0, blocker: list | None = None) -> float | None:
+    """Возвращает дистанцию извлечения (мм) или None, если по направлению d деталь упирается.
+
+    blocker (список) получает деталь, в которую упёрлись: пока она на месте, ответ не изменится.
+    """
     ga = world.geoms[pid]
-    others = [world.geoms[o] for o in remaining if o != pid]
-    if not others:
+    rest = np.array([world.index[o] for o in remaining if o != pid], dtype=np.int64)
+    if len(rest) == 0:
         return margin
-    dist = _escape_distance(ga, others, d, margin)
+    dist = _corridor(world, pid, rest, d, margin)
     # широкая фаза: кто вообще попадает в заметаемый объём
     swept = np.array([np.minimum(ga.aabb[0], ga.aabb[0] + d * dist), np.maximum(ga.aabb[1], ga.aabb[1] + d * dist)])
     # пары, которые пересекаются уже в собранном виде (зацепление шестерён, запрессовка, неточный CAD),
     # между собой не проверяем: иначе ни одну из них нельзя снять. Такие шаги помечаются «проверить».
-    cand = [o for o in remaining if o != pid and frozenset((pid, o)) not in world.ignore
-            and _aabb_overlap(swept, world.geoms[o].aabb, 1e-6)]
-    if not cand:
+    cand = world.overlapping(swept, rest, 1e-6)
+    if world.ignore and len(cand):
+        cand = np.array([j for j in cand if frozenset((pid, world.ids[j])) not in world.ignore], dtype=np.int64)
+    if len(cand) == 0:
         return dist
-    thin = min([np.min(ga.extents)] + [np.min(world.geoms[o].extents) for o in cand])
+    thin = min(float(np.min(ga.extents)), float(np.min(world.hi[cand] - world.lo[cand])))
     step = float(np.clip(thin / 3.0, 0.5, 10.0))
     n = int(np.ceil(dist / step))
     if n > 600:
         n, step = 600, dist / 600
     for i in range(1, n + 1):
         off = d * (i * step)
-        box = ga.aabb + off
-        for o in cand:
-            if _aabb_overlap(box, world.geoms[o].aabb) and world.collide(pid, off, o):
+        for j in world.overlapping(ga.aabb + off, cand):
+            o = world.ids[j]
+            if world.collide(pid, off, o):
+                if blocker is not None:
+                    blocker.append(o)
                 return None
     return dist
 
@@ -168,9 +204,10 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
     result = PlanResult(removals=[])
 
     # интерференции в исходной модели (запрессовка, ошибки CAD)
-    for i, a in enumerate(remaining):
-        for b in remaining[i + 1:]:
-            if _aabb_overlap(geoms[a].aabb, geoms[b].aabb) and world.collide(a, np.zeros(3), b):
+    for i, a in enumerate(world.ids):
+        for j in world.overlapping(geoms[a].aabb, np.arange(i + 1, len(world.ids))):
+            b = world.ids[j]
+            if world.collide(a, np.zeros(3), b):
                 result.interferences.append((a, b))
     interfering = {x for pair in result.interferences for x in pair}
     world.ignore = {frozenset(p) for p in result.interferences}
@@ -198,7 +235,14 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
 
     sym = {pid: symmetry_axis(geoms[pid]) for pid in geoms if "fastener" in tags.get(pid, [])}
 
+    dirs_cache: dict[str, list[np.ndarray]] = {}
+
     def dirs_for(pid):
+        if pid not in dirs_cache:
+            dirs_cache[pid] = _dirs_for(pid)
+        return dirs_cache[pid]
+
+    def _dirs_for(pid):
         ds = list(AXES)
         if pid in sym and sym[pid] is not None:
             # крепёж снимается вдоль своей оси (болт вверх из отверстия, гайка с болта)
@@ -212,6 +256,23 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                     ds.insert(len(ds) - 1, s)  # перед -Z: вниз (в стол) в последнюю очередь
         return ds
 
+    # Кэш «деталь упирается в X по направлению d»: пока X на месте, проверять заново незачем
+    # (детали только убираются, путь может лишь освободиться). Без кэша на 400 деталях
+    # одни и те же столкновения пересчитывались сотни раз.
+    blocked_by: dict[tuple[str, tuple], str] = {}
+    remaining_set = set(remaining)
+
+    def try_remove(pid, d):
+        key = (pid, tuple(np.round(d, 6)))
+        b = blocked_by.get(key)
+        if b is not None and b in remaining_set:
+            return None
+        hit: list[str] = []
+        dist = removable(world, pid, remaining, d, blocker=hit)
+        if dist is None and hit:
+            blocked_by[key] = hit[0]
+        return dist
+
     while remaining:
         free: dict[str, tuple[np.ndarray, float]] = {}
         for pid in remaining:
@@ -219,14 +280,14 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                 if len(remaining) > 1 and d @ up < -0.99 and pid not in sym:
                     # вниз сквозь стол можно только крепежу (гайки снизу) или если больше никак
                     continue
-                dist = removable(world, pid, remaining, d)
+                dist = try_remove(pid, d)
                 if dist is not None:
                     free[pid] = (d, dist)
                     break
         if not free:
             # пробуем «вниз», потом сдаёмся и помечаем на ручную проверку
             for pid in remaining:
-                dist = removable(world, pid, remaining, -up)
+                dist = try_remove(pid, -up)
                 if dist is not None:
                     free[pid] = (-up, dist)
         if not free:
@@ -234,6 +295,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
             reason = "интерференция в CAD" if top in interfering else "не вынимается по прямой"
             result.removals.append(Removal([top], None, {top: 0.0}, review=reason))
             remaining.remove(top)
+            remaining_set.discard(top)
             continue
 
         def encloses(pid):
@@ -287,4 +349,5 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
         result.removals[-1].per_part_dir = {p: free[p][0] for p in group}  # type: ignore[attr-defined]
         for p in group:
             remaining.remove(p)
+            remaining_set.discard(p)
     return result
