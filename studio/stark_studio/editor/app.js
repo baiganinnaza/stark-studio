@@ -74,6 +74,15 @@ function pathOf(step, pid) {
   return null;
 }
 
+function partStepMap() {
+  const m = new Map();
+  state.steps.forEach((s, i) => {
+    for (const pid of s.parts) if (!m.has(pid)) m.set(pid, [i, false]);
+    for (const f of s.fasteners || []) for (const pid of f.partIds) if (!m.has(pid)) m.set(pid, [i, true]);
+  });
+  return m;
+}
+
 function stepOfPart(pid) {
   return state.steps.findIndex((s) => s.parts.includes(pid) || (s.fasteners || []).some((f) => f.partIds.includes(pid)));
 }
@@ -103,9 +112,12 @@ function animate(t) {
     const explode = +$('explode').value, hideFuture = $('hideFuture').checked;
     const phase = ((t / 2000) % 1), ease = phase < 0.75 ? 1 - Math.pow(1 - phase / 0.75, 3) : 1; // прилёт за 1.5 с, пауза 0.5 с
     const pulse = 0.5 + 0.5 * Math.sin(t / 180);
+    // деталь → шаг одним проходом за кадр, а не поиском по всем шагам для каждой детали
+    // (на 400 деталях и 300 шагах примерно в 10 раз меньше работы в каждом кадре)
+    const where = partStepMap();
     for (const pid in partObj) {
-      const o = partObj[pid], b = partBase[pid], si = stepOfPart(pid), st = state.steps[si];
-      const isFast = st && (st.fasteners || []).some((f) => f.partIds.includes(pid));
+      const o = partObj[pid], b = partBase[pid], w = where.get(pid), si = w ? w[0] : -1, st = state.steps[si];
+      const isFast = !!(w && w[1]);
       const status = si < state.sel ? 'done' : si === state.sel ? 'current' : 'future';
       o.position.copy(b.pos);
       const path = st ? pathOf(st, pid) : null;
