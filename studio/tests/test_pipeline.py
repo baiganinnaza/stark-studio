@@ -203,3 +203,30 @@ def test_openrouter_hints(proj, monkeypatch):
     monkeypatch.setenv("STARK_LLM_PROVIDER", "nope")
     _, src = P.regenerate_hints(proj["id"], "en")
     assert src.startswith("template")
+
+
+def test_part_is_freed_after_unit_leaves(ws, tmp_path):
+    """Брусок в ванне накрыт узлом (короб с запертым вкладышем). Когда узел вышел, брусок свободен:
+    кэш «упирается в X» не должен помнить детали ушедшего узла."""
+    from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut
+    from OCP.BRepPrimAPI import BRepPrimAPI_MakeBox
+    from OCP.gp import gp_Pnt, gp_Trsf
+    from stark_studio import samples as S
+
+    def block(r, z, h):
+        return BRepPrimAPI_MakeBox(gp_Pnt(-r, -r, z), 2 * r, 2 * r, h).Shape()
+    # ванна с закрытой полостью в дне: пока в ней вставка, сама ванна никуда не выходит
+    tub = BRepAlgoAPI_Cut(BRepAlgoAPI_Cut(block(30, 0, 60), block(22, 20, 41)).Shape(), block(15, 5, 10)).Shape()
+    shapes = [("Ванна", tub), ("Вставка дна", block(10, 7, 6)), ("Брусок", block(20, 20, 8)),
+              ("Короб", BRepAlgoAPI_Cut(block(20, 28, 20), block(15, 33, 10)).Shape()), ("Вкладыш", block(10, 35, 6))]
+    orig = S.build_shapes
+    S.build_shapes = lambda: [(n, s, (0.5, 0.5, 0.5), [gp_Trsf()]) for n, s in shapes]
+    try:
+        f = S.write_sample_step(tmp_path / "unit_over_part.step")
+    finally:
+        S.build_shapes = orig
+    d = P.create_project(f, "unit_over_part.step")
+    n = {p["id"]: p["name"] for p in d["parts"]}
+    got = [sorted(n[p] for p in s["parts"]) for s in d["steps"]]
+    assert got == [["Ванна", "Вставка дна"], ["Брусок"], ["Вкладыш", "Короб"]], got
+    assert not d["steps"][1].get("review"), d["steps"][1]

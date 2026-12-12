@@ -124,16 +124,17 @@ def _corridor(world: "CollisionWorld", pid: str, rest: np.ndarray, d: np.ndarray
 
 
 def removable(world: CollisionWorld, pid: str, remaining: list[str], d: np.ndarray,
-              margin: float = 5.0, blocker: list | None = None) -> float | None:
+              margin: float = 5.0, blocker: list | None = None, full: bool = False) -> float | None:
     """Возвращает дистанцию извлечения (мм) или None, если по направлению d деталь упирается.
 
     blocker (список) получает деталь, в которую упёрлись: пока она на месте, ответ не изменится.
+    full: увести за габарит всех remaining, а не только соседей.
     """
     ga = world.geoms[pid]
     rest = np.array([world.index[o] for o in remaining if o != pid], dtype=np.int64)
     if len(rest) == 0:
         return margin
-    dist = _corridor(world, pid, rest, d, margin)
+    dist = _escape_distance(ga, world.lo[rest], world.hi[rest], d, margin) if full else _corridor(world, pid, rest, d, margin)
     # широкая фаза: кто вообще попадает в заметаемый объём
     swept = np.array([np.minimum(ga.aabb[0], ga.aabb[0] + d * dist), np.maximum(ga.aabb[1], ga.aabb[1] + d * dist)])
     # пары, которые пересекаются уже в собранном виде (зацепление шестерён, запрессовка, неточный CAD),
@@ -163,8 +164,11 @@ GROUP_REVIEW = "узел: собрать заранее, ставится цел
 
 
 def _blocked(world: CollisionWorld, a: str, b: str, d: np.ndarray) -> bool:
-    """Мешает ли b детали a уйти по d (ребро a→b графа блокировки по направлению d)."""
-    return removable(world, a, [a, b], d) is None
+    """Мешает ли b детали a уйти по d (ребро a→b графа блокировки по направлению d).
+
+    Дистанция полная: узел уводится за габарит всего, что снаружи, поэтому мешает и далёкая b на пути.
+    """
+    return removable(world, a, [a, b], d, full=True) is None
 
 
 def free_group(world: CollisionWorld, remaining: list[str], dirs_for, up: np.ndarray
@@ -358,6 +362,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                 result.removals[-1].group = True  # type: ignore[attr-defined]
                 for p in members:
                     remaining.remove(p)
+                    remaining_set.discard(p)  # иначе кэш blocked_by считает ушедший узел препятствием
                 continue
             top = max(remaining, key=lambda p: geoms[p].aabb[1] @ up)
             reason = "интерференция в CAD" if top in interfering else "не вынимается по прямой"

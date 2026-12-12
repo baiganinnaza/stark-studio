@@ -85,7 +85,7 @@ written atomically via a `.tmp` file. `replan` discards the engineer's step edit
   and the step gets `review` set. Parts that can't come out in a straight line are force-removed
   with `review: "не вынимается по прямой"`.
 - Collision tolerance `tol=0.15` mm (meshes are shrunk); sample parts have 0.2 mm hole clearance.
-- Scaling: plan time grows ~N^2.8 on assemblies of distinct parts (408 parts ≈ 15 min). Measurements, bottlenecks and
+- Scaling: plan time grows ~N^1.9 on assemblies of distinct parts (408 parts ≈ 51 s, FCL dominates). Measurements, bottlenecks and
   ranked speed-up options: `studio/docs/planner-performance.md`; benchmark: `studio/tools/bench_planner.py`.
 
 ## Coordinate systems (easy to get wrong)
