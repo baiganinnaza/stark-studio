@@ -23,6 +23,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "httpx"]
+ui-tests = ["playwright"]   # tests/test_editor_ui.py: кнопки редактора в настоящем браузере
 
 [project.scripts]
 stark-studio = "stark_studio.cli:main"
