@@ -14,7 +14,7 @@ import re
 import urllib.error
 import urllib.request
 
-from .steps import base_name
+from .steps import part_list
 
 MAX_LEN = 80
 LANGS = ("ru", "kk", "en")
@@ -42,22 +42,19 @@ def llm_model(provider: str) -> str:
 
 
 def template_hint(step: dict, names: dict[str, str], lang: str = "ru") -> str:
-    n = base_name(names.get(step["parts"][0], ""))
-    qty = len(step["parts"])
-    q = f" ×{qty}" if qty > 1 else ""
-    if step.get("unit"):  # подсборка целиком: называем узел, а не первую его деталь
-        n, q = step["unit"], ""
+    # подсборка целиком: называем узел, а не его детали
+    n = step.get("unit") or ", ".join(part_list(step["parts"], names))
     fast = step.get("fasteners", [])
     if lang == "en":
-        t = f"Place: {n}{q}"
+        t = f"Place: {n}"
         if fast:
             t += "; fasten " + ", ".join(f"{f['name']} ×{f['qty']}" for f in fast)
     elif lang == "kk":
-        t = f"Орнатыңыз: {n}{q}"
+        t = f"Орнатыңыз: {n}"
         if fast:
             t += "; бекітіңіз: " + ", ".join(f"{f['name']} ×{f['qty']}" for f in fast)
     else:
-        t = f"Установите: {n}{q}"
+        t = f"Установите: {n}"
         if fast:
             t += "; закрепите " + ", ".join(f"{f['name']} ×{f['qty']}" for f in fast)
     if step.get("tool"):
@@ -69,21 +66,12 @@ LLM_CHUNK = 40      # шагов в одном запросе: 300 шагов в
 LLM_WORKERS = 4
 
 
-def _part_list(pids: list[str], names: dict[str, str]) -> list[str]:
-    """'Кронштейн:3', 'Кронштейн:4' → 'Кронштейн ×2': короче запрос, когда в шаге десятки одинаковых деталей."""
-    counts: dict[str, int] = {}
-    for p in pids:
-        n = base_name(names.get(p, p))
-        counts[n] = counts.get(n, 0) + 1
-    return [n if c == 1 else f"{n} ×{c}" for n, c in counts.items()]
-
-
 def _llm_payload(product: str, steps: list[dict], names: dict[str, str]) -> list[dict]:
     out = []
     for st in steps:
         out.append({
             "key": st["hintKey"],
-            "parts": _part_list(st["parts"], names),
+            "parts": part_list(st["parts"], names),
             **({"assembly": st["unit"]} if st.get("unit") else {}),  # ставится целым узлом
             "fasteners": [{"name": f["name"], "qty": f["qty"], "torqueNm": f.get("torqueNm")} for f in st.get("fasteners", [])],
             "tool": st.get("tool") or None,

@@ -79,4 +79,4 @@ def test_llm_hints_are_requested_in_chunks(monkeypatch):
 
 def test_same_parts_are_listed_once_for_llm():
     names = {"P1": "Кронштейн:1", "P2": "Кронштейн:2", "P3": "Корпус"}
-    assert H._part_list(["P1", "P2", "P3"], names) == ["Кронштейн ×2", "Корпус"]
+    assert H.part_list(["P1", "P2", "P3"], names) == ["Кронштейн ×2", "Корпус"]

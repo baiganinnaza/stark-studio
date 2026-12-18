@@ -4,7 +4,7 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
@@ -16,6 +16,7 @@ from .samples import write_sample_step
 
 EDITOR_DIR = Path(__file__).parent / "editor"
 MAX_UPLOAD = 300 * 1024 * 1024
+MAX_THUMB = 1024 * 1024
 
 app = FastAPI(title="Stark Studio", version="0.1")
 
@@ -72,6 +73,46 @@ def model(pid: str):
     return FileResponse(P.project_dir(pid) / "model.glb", media_type="model/gltf-binary")
 
 
+class Rename(BaseModel):
+    name: str
+
+
+@app.patch("/api/projects/{pid}")
+def rename_project(pid: str, body: Rename):
+    _get(pid)
+    try:
+        return P.rename(pid, body.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.delete("/api/projects/{pid}")
+def delete_project(pid: str):
+    _get(pid)
+    P.delete(pid)
+    return {"deleted": pid}
+
+
+@app.get("/api/projects/{pid}/thumb.png")
+def get_thumb(pid: str):
+    _get(pid)
+    f = P.project_dir(pid) / "thumb.png"
+    if not f.exists():
+        raise HTTPException(404, "Миниатюры нет")
+    return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
+
+
+@app.put("/api/projects/{pid}/thumb.png")
+async def put_thumb(pid: str, request: Request):
+    """Миниатюра для стартового экрана: рисует редактор, сервер только хранит."""
+    _get(pid)
+    png = await request.body()
+    if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_THUMB:
+        raise HTTPException(400, "Нужен PNG до 1 МБ")
+    (P.project_dir(pid) / "thumb.png").write_bytes(png)
+    return {"size": len(png)}
+
+
 class StepsUpdate(BaseModel):
     steps: list[dict]
     hints: dict[str, dict[str, str]] | None = None
@@ -92,6 +133,7 @@ def replan(pid: str):
 class HintsRequest(BaseModel):
     lang: str = "ru"
     only_missing: bool = False
+    keys: list[str] | None = None
 
 
 @app.post("/api/projects/{pid}/hints")
@@ -99,7 +141,7 @@ def hints(pid: str, body: HintsRequest):
     _get(pid)
     if body.lang not in ("ru", "kk", "en"):
         raise HTTPException(400, "lang: ru, kk или en")
-    data, src = P.regenerate_hints(pid, body.lang, body.only_missing)
+    data, src = P.regenerate_hints(pid, body.lang, body.only_missing, body.keys)
     return {"project": data, "source": src}
 
 

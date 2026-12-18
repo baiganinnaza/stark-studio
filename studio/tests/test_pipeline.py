@@ -104,6 +104,40 @@ def test_http_api(ws, sample_step):
     assert c.get("/api/projects/../etc").status_code == 404
 
 
+def test_rename_delete_thumb_and_partial_hints(ws, sample_step):
+    from fastapi.testclient import TestClient
+    from stark_studio.server import app
+    c = TestClient(app)
+    a, b = P.create_project(sample_step, "a.step"), P.create_project(sample_step, "b.step")
+    url = f"/api/projects/{a['id']}"
+    assert c.patch(url, json={"name": "  "}).status_code == 400
+    assert c.patch(url, json={"name": "Редуктор  цеха 4"}).json()["name"] == "Редуктор цеха 4"
+    assert P.load(a["id"])["id"] == a["id"]
+
+    png = b"\x89PNG\r\n\x1a\n" + b"0" * 50
+    assert c.put(url + "/thumb.png", content=b"<svg>").status_code == 400
+    assert c.get(url + "/thumb.png").status_code == 404
+    assert c.put(url + "/thumb.png", content=png).status_code == 200
+    assert c.get(url + "/thumb.png").content == png
+
+    # генерация не трогает написанное руками, если просили только пустые; keys — только выбранные шаги
+    k1, k2, k3 = [s["hintKey"] for s in a["steps"][:3]]
+    hints = {"ru": {**a["hints"]["ru"], k1: "Моя подсказка", k2: "", k3: "Тоже моя"}}
+    c.put(url + "/steps", json={"steps": a["steps"], "hints": hints})
+    row = next(p for p in c.get("/api/projects").json() if p["id"] == a["id"])
+    assert row["noHint"] == 1 and row["thumb"] and row["updatedAt"]
+    r = c.post(url + "/hints", json={"lang": "ru", "only_missing": True}).json()["project"]["hints"]["ru"]
+    assert r[k1] == "Моя подсказка" and r[k2].startswith("Установите")
+    r = c.post(url + "/hints", json={"lang": "ru", "keys": [k1]}).json()["project"]["hints"]["ru"]
+    assert r[k1].startswith("Установите") and r[k3] == "Тоже моя"
+    assert c.post(url + "/hints", json={"lang": "ru", "only_missing": True}).json()["source"] == "nothing"
+
+    assert c.delete(url).status_code == 200
+    assert not P.project_dir(a["id"]).exists() and c.get(url).status_code == 404
+    assert [p["id"] for p in c.get("/api/projects").json()] == [b["id"]]
+    assert c.delete("/api/projects/..").status_code in (404, 405) and P.workspace().exists()
+
+
 def test_nuts_before_bolts_and_separate_step(ws, tmp_path):
     """Болт с гайкой снизу: в сборке сначала болт сверху, затем гайка снизу отдельным шагом."""
     from OCP.BRepAlgoAPI import BRepAlgoAPI_Cut, BRepAlgoAPI_Fuse

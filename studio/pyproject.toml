@@ -32,4 +32,4 @@ stark-studio = "stark_studio.cli:main"
 include = ["stark_studio*"]
 
 [tool.setuptools.package-data]
-stark_studio = ["editor/*", "editor/vendor/*", "editor/vendor/addons/*/*"]
+stark_studio = ["editor/*", "editor/js/*", "editor/fonts/*", "editor/vendor/*", "editor/vendor/addons/*/*"]

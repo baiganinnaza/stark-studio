@@ -105,7 +105,7 @@ def replan(pid: str) -> dict:
     """Заново посчитать шаги (правки инженера в шагах теряются, подсказки по деталям — тоже)."""
     old = load(pid)
     data, glb = run_pipeline(project_dir(pid) / "source.step", old.get("upAxis", "Z"))
-    for k in ("id", "sourceFile", "createdAt"):
+    for k in ("id", "name", "sourceFile", "createdAt"):  # name: инженер мог переименовать
         data[k] = old[k]
     (project_dir(pid) / "model.glb").write_bytes(glb)
     save(data)
@@ -124,14 +124,37 @@ def save(data: dict) -> None:
 
 
 def list_projects() -> list[dict]:
+    """Проекты для стартового экрана, последние изменённые первыми."""
     out = []
-    for d in sorted(workspace().iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
-        f = d / "project.json"
-        if f.exists():
-            j = json.loads(f.read_text("utf-8"))
-            out.append({"id": j["id"], "name": j["name"], "sourceFile": j.get("sourceFile"),
-                        "createdAt": j.get("createdAt"), "steps": len(j["steps"]), "parts": len(j["parts"])})
+    # время самого project.json, а не папки: миниатюра не должна поднимать проект в списке
+    files = [(f.stat().st_mtime, f) for d in workspace().iterdir() if (f := d / "project.json").exists()]
+    for mtime, f in sorted(files, key=lambda x: x[0], reverse=True):
+        j = json.loads(f.read_text("utf-8"))
+        ru = j["hints"].get("ru", {})
+        out.append({"id": j["id"], "name": j["name"], "sourceFile": j.get("sourceFile"),
+                    "createdAt": j.get("createdAt"), "steps": len(j["steps"]), "parts": len(j["parts"]),
+                    "updatedAt": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(mtime)),
+                    "noHint": sum(1 for s in j["steps"] if not ru.get(s["hintKey"], "").strip()),
+                    "review": sum(1 for s in j["steps"] if s.get("review") or s.get("hintStale")),
+                    "thumb": (f.parent / "thumb.png").exists()})
     return out
+
+
+def rename(pid: str, name: str) -> dict:
+    """Новое название изделия; id (имя папки и файла на очках) не меняется."""
+    name = " ".join(name.split())[:120]
+    if not name:
+        raise ValueError("Название не может быть пустым")
+    data = load(pid)
+    data["name"] = name
+    save(data)
+    return data
+
+
+def delete(pid: str) -> None:
+    """Удалить проект с диска вместе с исходным STEP. Пакет, уже отправленный на очки, хранится отдельно (link.py)."""
+    load(pid)  # удаляем только папку с проектом
+    shutil.rmtree(project_dir(pid))
 
 
 def update_steps(pid: str, steps: list[dict], hints: dict[str, dict[str, str]] | None) -> dict:
@@ -149,14 +172,18 @@ def update_steps(pid: str, steps: list[dict], hints: dict[str, dict[str, str]] |
     return data
 
 
-def regenerate_hints(pid: str, lang: str = "ru", only_missing: bool = False) -> tuple[dict, str]:
+def regenerate_hints(pid: str, lang: str = "ru", only_missing: bool = False,
+                     keys: list[str] | None = None) -> tuple[dict, str]:
+    """Подсказки на языке lang; keys — только для шагов с этими hintKey, only_missing — не трогать написанные."""
     data = load(pid)
-    names = {p["id"]: p["name"] for p in data["parts"]}
-    new, src = generate_hints(data["name"], data["steps"], names, lang)
     cur = data["hints"].setdefault(lang, {})
-    for k, v in new.items():
-        if not only_missing or not cur.get(k):
-            cur[k] = v
+    steps = [s for s in data["steps"] if (keys is None or s["hintKey"] in keys)
+             and not (only_missing and cur.get(s["hintKey"], "").strip())]
+    if not steps:
+        return data, "nothing"
+    names = {p["id"]: p["name"] for p in data["parts"]}
+    new, src = generate_hints(data["name"], steps, names, lang)
+    cur.update(new)
     data.setdefault("hintSource", {})[lang] = src
     save(data)
     return data, src

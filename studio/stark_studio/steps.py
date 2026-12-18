@@ -17,6 +17,15 @@ def base_name(name: str) -> str:
     return re.sub(r"([:#]\d+|_\d+)$", "", name).strip()
 
 
+def part_list(pids: list[str], names: dict[str, str]) -> list[str]:
+    """'Кронштейн:3', 'Кронштейн:4' → ['Кронштейн ×2']: одинаковые детали одной строкой с количеством."""
+    counts: dict[str, int] = {}
+    for p in pids:
+        n = base_name(names.get(p, p))
+        counts[n] = counts.get(n, 0) + 1
+    return [n if c == 1 else f"{n} ×{c}" for n, c in counts.items()]
+
+
 def insert_path(direction_mm_world: np.ndarray, dist_mm: float) -> list[list[float]]:
     """Путь установки в координатах glTF (метры, Y вверх) как смещения от итоговой позиции."""
     v = R_GLTF @ (np.asarray(direction_mm_world) * max(dist_mm, MIN_INSERT_MM)) * 0.001
@@ -83,9 +92,7 @@ def default_title(step: dict, names: dict[str, str]) -> str:
     if step.get("unit"):  # подсборка целиком (например, покупной сервопривод)
         t = f"Установить узел: {step['unit']}"
     else:
-        n = base_name(names.get(step["parts"][0], step["parts"][0]))
-        qty = len(step["parts"])
-        t = f"Установить: {n}" + (f" ×{qty}" if qty > 1 else "")
+        t = "Установить: " + ", ".join(part_list(step["parts"], names))
     for f in step.get("fasteners", []):
         t += f", закрепить {f['name']} ×{f['qty']}"
     return t
