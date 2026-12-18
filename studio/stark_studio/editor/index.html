@@ -27,7 +27,8 @@
   <select id="hintLang" title="Язык подсказок"><option>ru</option><option>kk</option><option>en</option></select>
   <button id="replanBtn" class="ghost" disabled title="Заново рассчитать шаги из CAD">Перепланировать</button>
   <button id="exportBtn" class="primary" disabled>Экспорт .stark</button>
-  <button id="glassesBtn" disabled title="Отправить пакет на очки Rokid по USB-кабелю (приложение Stark должно быть установлено)">На очки</button>
+  <button id="glassesBtn" disabled title="Отправить пакет на очки: по USB-кабелю и/или по Wi‑Fi (если передача включена)">На очки <span id="linkDot" class="dot"></span></button>
+  <button id="linkBtn" class="ghost" title="Очки по Wi‑Fi: QR-код для подключения и состояние">Wi‑Fi</button>
 </header>
 
 <main>
@@ -62,6 +63,34 @@
     <div id="detail"></div>
   </aside>
 </main>
+
+<dialog id="linkDlg">
+  <form method="dialog" class="dlg-head"><b>Очки по Wi‑Fi</b><button class="x" title="Закрыть">✕</button></form>
+  <div id="linkOff">
+    <p>Передача по Wi‑Fi выключена. Когда она включена, очки в этой сети могут забирать
+       только тот пакет, который вы отправили кнопкой «На очки», и только после сканирования QR-кода.
+       CAD-файл и редактор в сеть не открываются.</p>
+    <button id="linkStart" class="primary">Включить передачу</button>
+  </div>
+  <div id="linkOn" hidden>
+    <div class="qr-wrap"><img id="qrImg" alt="QR-код для очков"></div>
+    <select id="linkAddr" hidden title="Адрес этого компьютера в сети"></select>
+    <ol class="how">
+      <li>Очки и этот компьютер в одной Wi‑Fi сети.</li>
+      <li><b>Rokid:</b> двойное касание → меню → «Wi‑Fi: подключить к Studio» и посмотрите на этот QR-код
+          с 30–50 см. Или отправьте один раз по кабелю: очки подключатся сами.</li>
+      <li>Телефон / Beam Pro: откройте ссылку из QR и нажмите «Открыть в Stark Player».</li>
+    </ol>
+    <div class="addr"><span id="pairUrl"></span></div>
+    <div id="linkCurrent" class="box"></div>
+    <div id="linkDevices" class="box"></div>
+    <div class="row">
+      <button id="linkSend" class="primary">Отправить текущий проект</button>
+      <button id="linkReset" class="ghost2" title="Новый QR-код: уже подключённые очки потеряют доступ">Новый QR</button>
+      <button id="linkStop" class="ghost2">Выключить</button>
+    </div>
+  </div>
+</dialog>
 
 <footer>
   <span id="stats"></span>

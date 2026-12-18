@@ -35,6 +35,12 @@ elif a[:1] == ["install"]:
     print("Performing Streamed Install")
     print("adb: failed to install x.apk: error: not allow package install!", file=sys.stderr)
     sys.exit(1)
+elif a[:1] == ["exec-in"]:                         # обход сломанного sync на Rokid: cat > файл
+    m = re.fullmatch(r"cat > (\S+)", a[1])
+    if not m:
+        sys.exit(1)
+    dev(m.group(1)).parent.mkdir(parents=True, exist_ok=True)
+    dev(m.group(1)).write_bytes(sys.stdin.buffer.read())
 elif a[:1] == ["push"]:
     dev(a[2]).parent.mkdir(parents=True, exist_ok=True)
     shutil.copy(a[1], dev(a[2]))
@@ -59,6 +65,9 @@ elif a[:1] == ["shell"]:
             st = {"app": "0.2.0", "requestSha": sig["sha256"],
                   "loadedSha": sha if app == "ok" else None, "error": None if app == "ok" else "Пакет не открылся"}
             dev(FILES + "/status.json").write_text(json.dumps(st))
+    elif "pm install" in c:                         # прошивка Rokid не даёт ставить пакеты и через pm
+        print("Failure: not allow package install!", file=sys.stderr)
+        sys.exit(1)
     elif c.startswith("monkey ") and app == "installed":
         dev(FILES).mkdir(parents=True, exist_ok=True)
         dev(FILES + "/status.json").write_text(json.dumps({"app": "0.2.0", "loadedSha": None}))
@@ -127,3 +136,27 @@ def test_glasses_http_api(proj, adb):
     assert r.status_code == 200 and r.json()["opened"] and r.json()["size"] > 1000
     assert c.get("/api/glasses").json()["devices"][0]["app"] == "0.2.0"
     assert c.post(f"/api/projects/{proj['id']}/glasses", json={"serial": "OTHER"}).status_code == 409
+
+
+def test_usb_send_pairs_wifi(proj, adb, tmp_path, monkeypatch):
+    """Передача по Wi‑Fi включена: отправка по кабелю заодно кладёт на очки адрес Studio и токен."""
+    from fastapi.testclient import TestClient
+    from stark_studio import link as L
+    from stark_studio.server import app
+    root, _ = adb
+    monkeypatch.setenv("STARK_LINK_ADVERTISE", "192.168.1.10")
+    h = L.LinkHub(state_dir=tmp_path / "link")
+    (tmp_path / "link").mkdir()
+    monkeypatch.setattr(L, "hub", h)
+    c = TestClient(app)
+    link_file = root / D.INBOX.lstrip("/") / "link.json"
+    r = c.post(f"/api/projects/{proj['id']}/glasses", json={})
+    assert r.status_code == 200 and "linkPaired" not in r.json() and not link_file.exists()  # Wi‑Fi выключен
+    h.start(port=0, host="127.0.0.1")
+    try:
+        r = c.post(f"/api/projects/{proj['id']}/glasses", json={})
+        assert r.status_code == 200 and r.json()["linkPaired"] is True
+        j = json.loads(link_file.read_text())
+        assert j == {"urls": [f"http://192.168.1.10:{h.port}"], "token": h.token, "protocol": 1}
+    finally:
+        h.stop()

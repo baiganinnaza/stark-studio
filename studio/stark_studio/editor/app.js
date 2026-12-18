@@ -418,29 +418,120 @@ $('exportBtn').onclick = () => guarded(async () => {
   setStatus(`Пакет .stark сохранён` + (v.warnings.length ? `. Предупреждения: ${v.warnings.join('; ')}` : ''), 'ok');
 }, 'Упаковка .stark…');
 
-$('glassesBtn').onclick = () => guarded(async () => {
-  if (state.dirty) await save();
-  const g = await api('/api/glasses');
-  if (g.error) { setStatus(g.error, 'err'); return; }
+// ---------- передача на очки: по кабелю (USB, adb) и/или по Wi‑Fi (QR) ----------
+const link = { status: null, addr: 0 };
+const dlg = $('linkDlg');
+const fmtAgo = (s) => (s < 60 ? `${s} с` : s < 3600 ? `${Math.round(s / 60)} мин` : `${Math.round(s / 3600)} ч`);
+
+function renderLink() {
+  const st = link.status; if (!st) return;
+  const paired = st.devices.some((d) => d.online);
+  $('linkDot').className = 'dot' + (paired ? ' paired' : st.running ? ' on' : '');
+  $('linkDot').title = paired ? 'Очки на связи по Wi‑Fi' : st.running ? 'Wi‑Fi включён, очки не подключены' : 'Wi‑Fi выключен: только кабель';
+  $('linkOff').hidden = st.running; $('linkOn').hidden = !st.running;
+  if (!st.running) return;
+  link.addr = Math.min(link.addr, st.urls.length - 1);
+  const sel = $('linkAddr');
+  sel.hidden = st.urls.length < 2;
+  if (sel.options.length !== st.urls.length) {
+    sel.innerHTML = ''; st.urls.forEach((u, k) => { const o = document.createElement('option'); o.value = k; o.textContent = u.replace('http://', 'адрес: '); sel.appendChild(o); });
+  }
+  sel.value = link.addr;
+  const qr = `/api/link/qr.svg?i=${link.addr}&k=${encodeURIComponent(st.pairUrls[link.addr])}`;
+  if ($('qrImg').dataset.src !== qr) { $('qrImg').src = qr; $('qrImg').dataset.src = qr; }
+  $('pairUrl').textContent = st.pairUrls[link.addr];
+  const c = st.current;
+  $('linkCurrent').innerHTML = c ? 'На очки отправлено: <b></b><br><span class="muted"></span>' : '<span class="muted">Пакет ещё не отправлен.</span>';
+  if (c) { $('linkCurrent').querySelector('b').textContent = c.name; $('linkCurrent').querySelector('span').textContent = `версия ${c.version} · шагов ${c.steps} · ${c.sentAt.replace('T', ' ')}`; }
+  const dv = $('linkDevices'); dv.innerHTML = '';
+  if (!st.devices.length) dv.innerHTML = '<span class="muted">Очки ещё не подключались.</span>';
+  for (const d of st.devices) {
+    const row = document.createElement('div');
+    const got = c && d.version === c.version ? ' · <span class="ok">загрузили последнюю версию</span>' : d.version ? ` · загружена версия ${d.version}` : '';
+    row.innerHTML = `<b></b> <span class="muted"></span>${got}`;
+    row.querySelector('b').textContent = (d.online ? '● ' : '○ ') + d.name;
+    row.querySelector('span').textContent = d.online ? '(на связи)' : `(был ${fmtAgo(d.secondsAgo)} назад)`;
+    dv.appendChild(row);
+  }
+}
+
+async function pollLink() {
+  try { link.status = await api('/api/link'); renderLink(); } catch { /* сервер перезапускается */ }
+}
+setInterval(pollLink, 3000); pollLink();
+$('linkAddr').onchange = (e) => { link.addr = +e.target.value; renderLink(); };
+$('linkBtn').onclick = () => { pollLink(); dlg.showModal(); };
+$('linkStart').onclick = () => guarded(async () => { link.status = await api('/api/link/start', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }); renderLink(); }, 'Включаю…');
+$('linkStop').onclick = () => guarded(async () => { link.status = await api('/api/link/stop', { method: 'POST' }); renderLink(); }, 'Выключаю…');
+$('linkReset').onclick = () => {
+  if (!confirm('Сделать новый QR-код? Уже подключённые очки потеряют доступ, их нужно будет подключить заново.')) return;
+  guarded(async () => { link.status = await api('/api/link/reset', { method: 'POST' }); renderLink(); }, 'Новый код…');
+};
+
+/** Опубликовать пакет для очков по Wi‑Fi (включает передачу, если она выключена). */
+async function sendWifi() {
+  try {
+    const r = await api(`/api/projects/${state.project.id}/send`, { method: 'POST' });
+    link.status = r.link; renderLink();
+    return r;
+  } catch (e) {
+    if (e.body?.errors) throw new Error('Пакет не собран: ' + e.body.errors.join('; '));
+    throw e;
+  }
+}
+
+/** По кабелю: выбрать очки (если их несколько) и отправить; null — очков на кабеле нет. */
+async function sendUsb(g) {
   const ready = g.devices.filter((d) => d.state === 'device');
-  if (!g.devices.length) { setStatus('Очки не найдены: подключите их кабелем USB и включите отладку по USB', 'err'); return; }
-  if (!ready.length) { setStatus('Подтвердите «Разрешить отладку по USB» на очках и нажмите ещё раз', 'err'); return; }
+  if (!ready.length) return null;
   let serial = ready[0].serial;
   if (ready.length > 1) {
     const list = ready.map((d, i) => `${i + 1}. ${d.model || d.serial}`).join('\n');
     const n = parseInt(prompt(`Подключено несколько устройств:\n${list}\nНомер:`, '1'), 10);
-    if (!(n >= 1 && n <= ready.length)) return;
+    if (!(n >= 1 && n <= ready.length)) return null;
     serial = ready[n - 1].serial;
   }
   try {
-    const r = await api(`/api/projects/${state.project.id}/glasses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serial }) });
-    const where = r.model || r.serial, warn = r.warnings.length ? `. Предупреждения: ${r.warnings.join('; ')}` : '';
-    if (r.opened) setStatus(`Открыто на очках ${where}: ${state.project.name}, ${Math.round(r.size / 1024)} КБ` + warn, 'ok');
-    else setStatus(`Пакет на очках ${where}, но Stark его пока не открыл: откройте Stark на очках, он подхватит пакет сам` + warn);
+    return await api(`/api/projects/${state.project.id}/glasses`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ serial }) });
   } catch (e) {
-    if (e.body?.errors) { setStatus('Пакет не собран: ' + e.body.errors.join('; '), 'err'); return; }
+    if (e.body?.errors) throw new Error('Пакет не собран: ' + e.body.errors.join('; '));
     throw e;
   }
+}
+
+$('glassesBtn').onclick = () => guarded(async () => {
+  if (state.dirty) await save();
+  const [g, st] = await Promise.all([api('/api/glasses'), api('/api/link')]);
+  link.status = st; renderLink();
+  const msgs = []; let warnings = [];
+  // Wi‑Fi первым: очки на кабеле, сопряжённые для Wi‑Fi, получат тот же пакет (тот же sha256) и не откроют его дважды
+  if (st.running) {
+    const r = await sendWifi(); warnings = r.warnings;
+    const online = r.link.devices.filter((d) => d.online).length;
+    msgs.push(online ? `по Wi‑Fi: версия ${r.sent.version}, очки на связи (${online}) заберут её за пару секунд`
+                     : `по Wi‑Fi: версия ${r.sent.version} ждёт очки (ни одни сейчас не на связи)`);
+  }
+  const r = g.error ? null : await sendUsb(g);
+  if (r) {
+    warnings = r.warnings;
+    const where = r.model || r.serial;
+    msgs.push(r.opened ? `по кабелю: открыто на ${where}, ${Math.round(r.size / 1024)} КБ` : `по кабелю: пакет на ${where}, откройте Stark на очках, он подхватит его сам`);
+    if (r.linkPaired) msgs.push('очки подключены к Wi‑Fi, дальше можно без кабеля');
+  }
+  if (!msgs.length) {
+    const usb = g.error ? g.error : g.devices.length ? 'подтвердите «Разрешить отладку по USB» на очках' : 'по кабелю очков нет';
+    setStatus(`Не отправлено: ${usb}. Подключите кабель или включите передачу по Wi‑Fi`, 'err');
+    dlg.showModal();
+    return;
+  }
+  setStatus(`${state.project.name} → очки: ${msgs.join('; ')}` + (warnings.length ? `. Предупреждения: ${warnings.join('; ')}` : ''), 'ok');
+}, 'Отправка на очки…');
+
+$('linkSend').onclick = () => guarded(async () => {
+  if (!state.project) { setStatus('Сначала откройте проект', 'err'); return; }
+  if (state.dirty) await save();
+  const r = await sendWifi();
+  setStatus(`По Wi‑Fi отправлено: версия ${r.sent.version}` + (r.warnings.length ? `. Предупреждения: ${r.warnings.join('; ')}` : ''), 'ok');
 }, 'Отправка на очки…');
 
 $('prevBtn').onclick = () => select(state.sel - 1);

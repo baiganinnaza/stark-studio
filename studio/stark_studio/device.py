@@ -228,6 +228,15 @@ def _push_atomic(serial: str, data: bytes, remote: str) -> None:
     _shell(serial, f"mv -f {part} {remote}")
 
 
+def push_link(serial: str, pairing: dict) -> None:
+    """Сопряжение для Wi‑Fi по кабелю: `inbox/link.json` {urls, token} вместо сканирования QR.
+
+    Приложение подхватывает файл при следующем опросе, запоминает адрес Studio и удаляет его.
+    """
+    _shell(serial, f"mkdir -p {INBOX}")
+    _push_atomic(serial, json.dumps(pairing).encode(), f"{INBOX}/link.json")
+
+
 def send_package(blob: bytes, name: str, serial: str | None = None, confirm_sec: float = CONFIRM_SEC) -> dict:
     """Отправить пакет .stark на очки по кабелю; ждать, пока Stark Player его откроет."""
     dev = pick_device(serial)
