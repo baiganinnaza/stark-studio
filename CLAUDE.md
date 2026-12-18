@@ -19,7 +19,7 @@ All run from `studio/`. A venv already exists at `studio/.venv`.
 
 ```bash
 .venv/bin/pip install -e ".[dev]"          # install (Python 3.11+)
-.venv/bin/pytest -q                        # all tests (~30 s, 27 tests)
+.venv/bin/pytest -q                        # all tests (~70 s, 43 tests; editor UI tests need a browser, see below)
 .venv/bin/pytest -q -k nuts                # single test
 .venv/bin/stark-studio serve               # editor at http://127.0.0.1:8040
 .venv/bin/stark-studio process X.step -o out.stark [--up Y] [--llm]
@@ -111,9 +111,21 @@ independent of step id/order so hints survive reordering.
 
 ## Editor
 
-`studio/stark_studio/editor/`: plain ES modules, no build step, no npm. three.js and addons are
-vendored under `editor/vendor/` (served locally on purpose; don't switch to a CDN). Editor
-state lives in `app.js` (`state.steps`, `state.hints`); saves go to `PUT /api/projects/{id}/steps`.
+`studio/stark_studio/editor/`: plain ES modules in `js/`, no build step, no npm. three.js and addons are
+vendored under `editor/vendor/` (served locally on purpose; don't switch to a CDN); fonts and the Lucide
+sprite (`icons.svg`) come from `tools/build_editor_assets.py` (add an icon: its `ICONS` list).
+- `state.js` holds the data (`S`) and the event bus. **Every edit goes through `change()`**: it takes the undo
+  snapshot, renumbers steps and schedules the autosave (`PUT /api/projects/{id}/steps`). Call `await flush()`
+  before any request that reads steps from disk (send, export, hints, replan).
+- `ops.js` moves parts between steps and keeps the format invariant (each part in exactly one step).
+  Titles, template hints and checks mirror `steps.default_title`, `hints.template_hint`, `package.validate`.
+- `viewer.js` 3D (renders on demand: call `redraw`/`restyle`), `panels.js`, `send.js` glasses + export,
+  `home.js` project list, `hints.js`, `ui.js` toasts/dialogs/menus, `app.js` entry, routing (`#p=<id>`), keys.
+- `hintStale` on a step is editor-only (composition changed after a handwritten hint); not exported.
+- Color means something: cyan = current step, orange = fastener (same as on the glasses), yellow = check,
+  red = error. Everything else stays gray. Approved mockup: `docs/redesign/mockup.html`.
+- `tests/test_editor_ui.py` drives the real editor in Chromium (`STARK_TEST_BROWSER` or Playwright's own;
+  skipped without it) and guards the transfer buttons: run it after any editor change.
 New editor files must be covered by `[tool.setuptools.package-data]` in `pyproject.toml`.
 
 ## Constraints

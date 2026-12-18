@@ -218,9 +218,9 @@ $('#segs').addEventListener('click', (e) => { const b = e.target.closest('button
 
 // ---------- проблемы ----------
 function drawIssues() {
-  const list = issues(), b = $('#issuesBtn'), err = list.some((x) => x.level === 'err');
+  const list = issues(), b = $('#issuesBtn'), err = list.filter((x) => x.level === 'err').length, warn = list.length - err;
   b.className = !list.length ? 'ok' : err ? 'err' : 'warn';
-  b.innerHTML = list.length ? `${icon('triangle-alert')}${err ? 'Перед отправкой исправить' : 'Стоит проверить'}: ${list.length}` : `${icon('circle-check')}Готово к отправке`;
+  b.innerHTML = list.length ? `${icon('triangle-alert')}${[err && `Перед отправкой исправить: ${err}`, warn && `${err ? 'стоит' : 'Стоит'} проверить: ${warn}`].filter(Boolean).join(', ')}` : `${icon('circle-check')}Готово к отправке`;
   const miss = S.steps.filter((s) => !hintOf(s, 'ru').trim()).length;
   $('#issues').innerHTML = list.map((x) => `<button data-i="${x.i}"><span class="${x.level}">${icon(x.level === 'err' ? 'message-square-warning' : 'triangle-alert')}</span><span>Шаг ${x.i + 1}. ${esc(x.text[0].toUpperCase() + x.text.slice(1))}</span></button>`).join('')
     + (miss ? `<hr><button data-fill>${icon('sparkles')}<span>Написать недостающие подсказки: ${miss}</span></button>` : '');
