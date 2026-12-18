@@ -79,8 +79,6 @@ class Ui:
     def __init__(self, page, base, pid):
         self.page, self.errors = page, []
         page.on("pageerror", lambda e: self.errors.append(str(e)))
-        page.on("dialog", lambda d: d.accept())
-        page.add_init_script(f"localStorage.setItem('stark.lastProject', {json.dumps(pid)})")
         page.goto(f"{base}/#p={pid}")
         page.wait_for_selector("#stepList > *")
         self.idle()
@@ -97,10 +95,14 @@ class Ui:
         self.page.click(f"#stepList > :nth-child({step})")
         self.page.fill("#detail textarea >> nth=0", text)
 
+    def saved(self):
+        self.page.wait_for_function("() => document.getElementById('saved').textContent === 'Все изменения сохранены'")
+
     def send(self):
         self.page.click("#glassesBtn")
 
     def export(self):
+        self.page.click("#sendMore")
         with self.page.expect_download() as d:
             self.page.click("#exportBtn")
         return d.value
@@ -122,6 +124,7 @@ class Ui:
     def reset_link(self):
         old = self.page.text_content("#pairUrl")
         self.page.click("#linkReset")
+        self.page.click("#askOk")
         self.page.wait_for_function("u => document.getElementById('pairUrl').textContent !== u", arg=old)
         return self.page.text_content("#pairUrl")
 
@@ -173,7 +176,8 @@ def test_wifi_from_qr_to_glasses(ui, hub, proj, no_adb, tmp_path):
     assert len(pkg["steps"]["steps"]) == len(proj["steps"])
 
     ui.set_hint(1, "Положите основание на стол")                   # правка без отправки на очки не попадает
-    time.sleep(1.5)
+    ui.saved()
+    assert "Положите основание на стол" in P.load(proj["id"])["hints"]["ru"].values()   # сохранилась сама
     assert g.current()["version"] == 1 and hub.current()[0]["version"] == 1
     ui.send()
     ui.status("версия 2")
@@ -240,3 +244,162 @@ def test_export_file(ui, proj, tmp_path):
     pkg = read_stark(tmp_path / "x.stark")
     assert "Основание на стол" in pkg["hints"]["ru"].values()
     assert P.load(proj["id"])["hints"]["ru"] == pkg["hints"]["ru"]
+
+
+# ---------- правки шагов, отмена, подсказки, список проектов ----------
+
+def on_disk(ui, pid):
+    """Дождаться автосохранения и проверить, что проект на диске цел и совпадает с тем, что на экране."""
+    ui.saved()
+    data = P.load(pid)
+    _, errors, _ = P.export(pid)
+    assert not errors, errors
+    used = [p for s in data["steps"] for p in [*s["parts"], *[x for f in s["fasteners"] for x in f["partIds"]]]]
+    assert sorted(used) == sorted(p["id"] for p in data["parts"])          # каждая деталь ровно в одном шаге
+    for s in data["steps"]:
+        assert s["camera"]["focus"] in s["parts"] + [x for f in s["fasteners"] for x in f["partIds"]]
+        assert set(s["partPaths"]) == set(s["parts"]) and all(f["qty"] == len(f["partIds"]) and set(f["partPaths"]) == set(f["partIds"]) for f in s["fasteners"])
+    screen = ui.page.evaluate("async () => (await import('/js/state.js')).S.steps.map(s => [s.id, s.title, s.hintKey])")
+    assert screen == [[s["id"], s["title"], s["hintKey"]] for s in data["steps"]]   # сервер назвал шаги так же
+    return data
+
+
+def names(data):
+    n = {p["id"]: p["name"] for p in data["parts"]}
+    return [[n[p] for p in s["parts"]] for s in data["steps"]]
+
+
+def step(ui, text):
+    ui.page.click(f"#stepList .step:has-text('{text}')")
+
+
+def undo(ui):
+    ui.page.click("#undoBtn")
+
+
+def test_reorder_undo_redo(ui, proj):
+    before = names(proj)
+    ui.page.drag_and_drop("#stepList > :nth-child(1)", "#stepList > :nth-child(3)")
+    moved = names(on_disk(ui, proj["id"]))
+    assert moved == [before[1], before[2], before[0], *before[3:]]
+    undo(ui)
+    assert names(on_disk(ui, proj["id"])) == before
+    ui.page.click("#redoBtn")
+    assert names(on_disk(ui, proj["id"])) == moved
+
+
+def test_move_part_to_another_step(ui, proj):
+    ui.page.click("#tabParts")
+    ui.page.drag_and_drop("#partList .part:has-text('Кронштейн №2')", "#segs button:nth-child(1)")
+    d = on_disk(ui, proj["id"])
+    assert names(d)[0] == ["Основание", "Кронштейн:2"]
+    assert d["steps"][0]["title"] == "Установить: Основание, Кронштейн"
+    assert d["hints"]["ru"][d["steps"][0]["hintKey"]] == "Установите: Основание, Кронштейн"   # шаблонная обновилась
+    undo(ui)
+    d = on_disk(ui, proj["id"])
+    assert [{k: v for k, v in s.items() if k != "autoTitle"} for s in d["steps"]] == [{k: v for k, v in s.items() if k != "autoTitle"} for s in proj["steps"]]
+    assert d["hints"]["ru"] == proj["hints"]["ru"]
+
+
+def test_handwritten_hint_is_kept_and_flagged(ui, proj):
+    step(ui, "Кронштейн")
+    ui.page.fill("#hintText", "Прижмите кронштейны к бортам")
+    ui.page.click("#detail .line:has-text('Кронштейн №2') .nm")
+    ui.page.click("[data-do=split]")
+    d = on_disk(ui, proj["id"])
+    i = names(d).index(["Кронштейн:1"])
+    assert names(d)[i + 1] == ["Кронштейн:2"]
+    assert d["hints"]["ru"][d["steps"][i]["hintKey"]] == "Прижмите кронштейны к бортам" and d["steps"][i]["hintStale"]
+    assert "Стоит проверить" in ui.page.text_content("#issuesBtn")
+    ui.page.click(f"#segs button:nth-child({i + 1})")
+    ui.page.click("[data-do=hintok]")
+    assert not on_disk(ui, proj["id"])["steps"][i].get("hintStale")
+
+
+def test_fasteners_split_merge_delete(ui, proj):
+    step(ui, "Крышка")
+    ui.page.fill("[data-torque='0']", "9.5")
+    ui.page.click("#detail .line.fast .nm")
+    ui.page.click("[data-do=split]")                                      # болты отдельным шагом после крышки
+    d = on_disk(ui, proj["id"])
+    i = names(d).index(["Крышка корпуса"])
+    assert [p.split(":")[0] for p in names(d)[i + 1]] == ["Болт M6x58 DIN 912"] * 4 and not d["steps"][i]["fasteners"]
+    ui.page.click(f"#segs button:nth-child({i + 1})")
+    ui.page.click("[data-do=merge]")                                      # и обратно: снова крепёж крышки
+    d = on_disk(ui, proj["id"])
+    assert names(d) == names(proj) and d["steps"][i]["fasteners"][0]["qty"] == 4
+    ui.page.click("[data-do=del]")                                        # детали удалённого шага уходят в соседний
+    d = on_disk(ui, proj["id"])
+    assert len(d["steps"]) == len(proj["steps"]) - 1 and "Крышка корпуса" in names(d)[i - 1]
+    for _ in range(3):
+        undo(ui)
+    d = on_disk(ui, proj["id"])
+    assert names(d) == names(proj) and d["steps"][i]["fasteners"][0]["torqueNm"] == 9.5
+
+
+def test_hints_fill_only_missing(ui, proj):
+    ui.set_hint(1, "Моя подсказка")
+    ui.set_hint(2, "")
+    ui.page.click("#issuesBtn")
+    ui.page.click("#issues [data-fill]")
+    ui.status("написаны")
+    d = on_disk(ui, proj["id"])
+    ru = [d["hints"]["ru"][s["hintKey"]] for s in d["steps"]]
+    assert ru[0] == "Моя подсказка" and ru[1].startswith("Установите")
+    undo(ui)
+    ui.saved()
+    assert P.load(proj["id"])["hints"]["ru"][d["steps"][1]["hintKey"]] == ""
+
+
+def test_replan_can_be_undone(ui, proj):
+    ui.set_hint(1, "Моя подсказка")
+    ui.page.click("#projectBtn")
+    ui.page.click("#replanBtn")
+    ui.page.click("#askOk")
+    ui.status("пересчитаны")
+    assert on_disk(ui, proj["id"])["hints"]["ru"] == proj["hints"]["ru"]
+    undo(ui)
+    assert "Моя подсказка" in on_disk(ui, proj["id"])["hints"]["ru"].values()
+
+
+def test_failed_save_is_visible_and_blocks_sending(ui, hub, proj, no_adb):
+    ui.start_link()
+    ui.close_link()
+    ui.page.route("**/steps", lambda r: r.abort())
+    ui.set_hint(1, "Важная правка")
+    ui.page.wait_for_selector("#saved.err")
+    ui.send()
+    ui.status("Не удалось сохранить")
+    assert hub.current()[0] is None                                        # старую версию молча не отправляем
+    ui.page.unroute("**/steps")
+    ui.page.click("#saved")
+    ui.saved()
+    assert "Важная правка" in P.load(proj["id"])["hints"]["ru"].values()
+
+
+def test_project_list_import_rename_delete(ui, proj, sample_step):
+    pg = ui.page
+    pg.click(".logo-btn")
+    pg.wait_for_selector("#projectRows tr")
+    pg.set_input_files("#fileInput", str(sample_step))
+    pg.click("#importDlg button[value=ok]")
+    ui.status("Импортировано")
+    new = next(p["id"] for p in P.list_projects() if p["id"] != proj["id"])
+    assert new in pg.url
+    pg.go_back()
+    pg.wait_for_selector("#projectRows tr:nth-child(2)")
+    pg.click(f"tr[data-id='{new}'] button")
+    pg.click("[data-row=rename]")
+    pg.fill("#askBody input", "Редуктор цеха 4")
+    pg.click("#askOk")
+    pg.wait_for_selector("#projectRows a:text('Редуктор цеха 4')")
+    assert P.load(new)["name"] == "Редуктор цеха 4"
+    pg.click(f"tr[data-id='{new}'] button")
+    pg.click("[data-row=delete]")
+    pg.click("#askDlg button[value='']")                                  # отмена ничего не удаляет
+    assert P.project_dir(new).exists()
+    pg.click(f"tr[data-id='{new}'] button")
+    pg.click("[data-row=delete]")
+    pg.click("#askOk")
+    ui.status("Удалено")
+    assert [p["id"] for p in P.list_projects()] == [proj["id"]]
