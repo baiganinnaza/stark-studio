@@ -1,0 +1,504 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stark Studio: макет</title>
+<link rel="icon" href="data:image/svg+xml;base64,@@FAVICON@@">
+<style>
+@@FONTS@@
+:root {
+  --bench: #3b3e43;      /* 3D-сцена: светлее панелей, как освещённый стол */
+  --base: #17181a;       /* шапка, нижняя лента */
+  --panel: #202225;
+  --raised: #2b2e32;
+  --line: #383b40;
+  --text: #eeeff0;
+  --muted: #a3a7ad;
+  --current: #22c3ee;    /* текущий шаг, как на очках */
+  --fast: #ff8a1f;       /* крепёж, как на очках */
+  --review: #f2c744;
+  --err: #ff6b62;
+  --ok: #56c98d;
+  --r: 4px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; overflow: hidden; }
+body { font: 400 13px/1.4 'IBM Plex Sans', system-ui, sans-serif; color: var(--text); background: var(--base); font-variant-numeric: tabular-nums; }
+button, input, textarea { font: inherit; color: inherit; }
+button { background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+button:disabled { opacity: .38; cursor: default; }
+:focus-visible { outline: 2px solid var(--current); outline-offset: 1px; }
+svg.i { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex: none; display: block; }
+
+.btn { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border-radius: var(--r); background: var(--raised); white-space: nowrap; }
+.btn:hover:not(:disabled) { background: #363a3f; }
+.btn.quiet { background: none; }
+.btn.quiet:hover:not(:disabled) { background: var(--raised); }
+.btn.icon { width: 30px; padding: 0; justify-content: center; }
+.btn.on { background: #43474d; }
+.btn.main { background: #fff; color: #17181a; font-weight: 600; }
+.btn.main:hover:not(:disabled) { background: #dcdee0; }
+
+/* ---------- каркас ---------- */
+#work { height: 100%; display: grid; grid-template-rows: 48px minmax(0, 1fr) 62px 28px; grid-template-columns: 300px minmax(0, 1fr) 336px; }
+#top { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 10px 0 14px; }
+.logo { display: block; height: 17px; }
+#top .logo-btn { padding: 8px 14px 8px 0; margin-right: 4px; }
+#top .proj { font-weight: 600; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
+.vsep { width: 1px; height: 20px; background: var(--line); margin: 0 8px; }
+.grow { flex: 1; }
+#saved { color: var(--muted); margin-left: 8px; }
+.dev { display: inline-flex; align-items: center; gap: 8px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: #6c7076; }
+.dot.ok { background: var(--ok); }
+.split { display: flex; margin-left: 6px; }
+.split .btn:first-child { border-radius: var(--r) 0 0 var(--r); }
+.split .btn:last-child { border-radius: 0 var(--r) var(--r) 0; width: 28px; padding: 0; border-left: 1px solid #b9bcc0; }
+
+.pane { background: var(--panel); min-height: 0; display: flex; flex-direction: column; }
+#right { border-left: 1px solid var(--base); }
+#left { border-right: 1px solid var(--base); }
+
+/* ---------- слева: шаги и детали ---------- */
+.tabs { display: flex; padding: 0 12px; gap: 18px; border-bottom: 1px solid var(--line); flex: none; }
+.tabs button { height: 40px; color: var(--muted); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.tabs button b { font-weight: 400; color: var(--muted); margin-left: 4px; }
+.tabs button[aria-selected=true] { color: var(--text); border-color: var(--text); font-weight: 600; }
+.find { display: flex; align-items: center; gap: 8px; margin: 10px 12px; padding: 0 9px; height: 30px; background: var(--base); border-radius: var(--r); color: var(--muted); flex: none; }
+.find input { flex: 1; min-width: 0; background: none; border: 0; outline: 0; color: var(--text); }
+.find:focus-within { outline: 2px solid var(--current); }
+.scroll { overflow: auto; flex: 1; min-height: 0; scrollbar-color: #4a4e54 transparent; scrollbar-width: thin; }
+.step { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; width: 100%; min-height: 44px; padding: 5px 12px 5px 0; position: relative; }
+.step .n { text-align: center; color: var(--muted); }
+.step .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.step .s { color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step .s i { font-style: normal; color: var(--fast); }
+.step:hover, .part:hover, .part.hot { background: #282a2e; }
+.step.sel { background: #303338; }
+.step.sel .n { color: var(--current); font-weight: 600; }
+.step.sel::before { content: ''; position: absolute; left: 0; top: 0; bottom: 0; width: 3px; background: var(--current); }
+.step.drop { box-shadow: inset 0 0 0 2px var(--current); }
+.flag { display: flex; gap: 5px; }
+.flag .w { color: var(--review); } .flag .e { color: var(--err); }
+.part { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; width: 100%; min-height: 32px; padding-right: 12px; cursor: grab; }
+.part svg { margin: 0 auto; color: var(--muted); }
+.part.fast svg { color: var(--fast); }
+.part span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.part small { font-size: 12px; color: var(--muted); }
+.tip { color: var(--muted); font-size: 12px; padding: 10px 12px; border-top: 1px solid var(--line); flex: none; }
+
+/* ---------- 3D ---------- */
+#stage { position: relative; background: var(--bench); min-width: 0; min-height: 0; overflow: hidden; }
+#stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.tools { position: absolute; top: 10px; left: 10px; display: flex; gap: 2px; background: var(--panel); padding: 3px; border-radius: 6px; }
+.tools.r { left: auto; right: 10px; }
+.tools .btn { background: none; height: 28px; padding: 0 9px; }
+.tools .btn.icon { width: 28px; padding: 0; }
+.tools .btn:hover { background: var(--raised); }
+.tools .btn.on { background: #43474d; }
+.tools label { display: flex; align-items: center; gap: 8px; padding: 0 10px; color: var(--muted); }
+input[type=range] { accent-color: #fff; width: 92px; height: 4px; }
+#tag3d { position: absolute; pointer-events: none; background: var(--base); padding: 4px 9px; border-radius: var(--r); transform: translate(14px, 14px); white-space: nowrap; }
+#hud { position: absolute; left: 0; right: 0; bottom: 34px; text-align: center; pointer-events: none; font-size: 24px; font-weight: 500; line-height: 1.3; padding: 0 12%; }
+#hud small { display: block; font-size: 15px; font-weight: 400; color: var(--current); margin-bottom: 4px; }
+
+/* ---------- справа: шаг ---------- */
+.h { padding: 13px 14px 12px; border-bottom: 1px solid var(--line); flex: none; }
+.h .num { color: var(--current); font-weight: 600; }
+.h input { width: calc(100% + 12px); margin: 2px -6px -3px; padding: 3px 5px; font-size: 17px; font-weight: 600; background: none; border: 1px solid transparent; border-radius: var(--r); }
+.h input:hover { border-color: var(--line); }
+.sec { padding: 13px 14px; border-bottom: 1px solid var(--line); }
+.sec h3 { font-size: 13px; font-weight: 600; margin: 0 0 8px; display: flex; align-items: center; min-height: 22px; }
+.sec h3 span { margin-left: auto; font-weight: 400; color: var(--muted); }
+.sec h3 .lang { display: flex; gap: 2px; }
+.lang button { padding: 1px 8px; border-radius: 3px; color: var(--muted); }
+.lang button[aria-selected=true] { background: #43474d; color: var(--text); }
+.lang button.miss::after { content: ''; display: inline-block; width: 5px; height: 5px; border-radius: 50%; background: #7d8188; margin-left: 5px; vertical-align: 2px; }
+.lang button.miss[data-lang=ru]::after { background: var(--err); }
+.inp { width: 100%; background: var(--base); border: 1px solid var(--line); border-radius: var(--r); padding: 7px 9px; resize: none; display: block; }
+.inp::placeholder { color: #85898f; }
+.under { display: flex; justify-content: space-between; align-items: center; color: var(--muted); font-size: 12px; margin-top: 6px; }
+.under button { display: inline-flex; gap: 6px; align-items: center; color: var(--text); }
+.under button:hover { text-decoration: underline; }
+.warnbox { display: flex; gap: 10px; padding: 11px 14px; background: #3a3423; color: #f8e3a0; align-items: flex-start; }
+.warnbox svg { margin-top: 1px; color: var(--review); }
+.warnbox button { margin-left: auto; font-weight: 600; white-space: nowrap; text-decoration: underline; text-underline-offset: 3px; }
+.line { display: flex; align-items: center; gap: 9px; min-height: 30px; width: 100%; border-radius: var(--r); }
+.line svg { color: var(--muted); } .line.fast svg { color: var(--fast); }
+.line .q { margin-left: auto; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.line .inp { width: 62px; padding: 3px 6px; text-align: right; }
+.line.hot { background: #2d3034; }
+.acts { display: flex; gap: 6px; padding: 10px 14px; border-top: 1px solid var(--line); flex: none; }
+
+/* ---------- лента сборки: скошенные сегменты из геометрии логотипа ---------- */
+#strip { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; padding: 0 16px 0 10px; }
+#segs { flex: 1; display: flex; gap: 3px; height: 30px; margin: 0 12px; padding-right: 10px; }
+#segs button { position: relative; min-width: 8px; height: 100%; background: #3a3d42; clip-path: polygon(10px 0, 100% 0, calc(100% - 10px) 100%, 0 100%); margin-right: -7px; color: var(--muted); text-align: center; font-size: 12px; }
+#segs button.done { background: #aeb2b7; color: #17181a; }
+#segs button.cur { background: var(--current); color: #06222b; font-weight: 600; }
+#segs button:hover { filter: brightness(1.18); }
+#segs button.flagged::after { content: ''; position: absolute; left: 0; right: 0; bottom: 0; height: 4px; background: var(--review); }
+#segs button.flagged.bad::after { background: var(--err); }
+#count { min-width: 56px; text-align: right; color: var(--muted); }
+#foot { grid-column: 1 / -1; display: flex; align-items: center; padding: 0 14px; gap: 16px; color: var(--muted); font-size: 12px; border-top: 1px solid #2a2c2f; }
+#issuesBtn { display: inline-flex; gap: 7px; align-items: center; color: var(--review); height: 100%; }
+#issuesBtn.clean { color: var(--ok); }
+
+/* ---------- всплывающие ---------- */
+.pop { position: fixed; z-index: 20; background: var(--raised); border-radius: 6px; box-shadow: 0 10px 34px rgba(0, 0, 0, .5); padding: 5px; }
+.pop button { display: flex; gap: 10px; align-items: center; width: 100%; min-height: 34px; padding: 5px 10px; border-radius: var(--r); }
+.pop button:hover { background: #3a3e43; }
+#issues { left: 10px; bottom: 34px; width: 380px; }
+#issues .w { color: var(--review); } #issues .e { color: var(--err); }
+#sendMenu { right: 10px; top: 46px; width: 300px; }
+#sendMenu small { display: block; color: var(--muted); font-size: 12px; }
+dialog { border: 0; border-radius: 8px; background: var(--panel); color: var(--text); padding: 0; width: 640px; max-width: calc(100vw - 32px); box-shadow: 0 24px 70px rgba(0, 0, 0, .6); }
+dialog::backdrop { background: rgba(10, 11, 12, .6); }
+.dh { display: flex; align-items: center; padding: 14px 10px 14px 20px; font-size: 17px; font-weight: 600; }
+.dh .btn { margin-left: auto; }
+.two { display: grid; grid-template-columns: 236px 1fr; gap: 22px; padding: 2px 20px 20px; }
+.qr { background: #fff; border-radius: 6px; padding: 12px; aspect-ratio: 1; }
+.qr svg { width: 100%; height: 100%; display: block; }
+.two ol { margin: 0; padding-left: 18px; } .two li { margin-bottom: 9px; }
+.devrow { display: flex; gap: 10px; align-items: center; background: var(--raised); border-radius: var(--r); padding: 9px 11px; margin-top: 8px; }
+.devrow small { color: var(--muted); display: block; font-size: 12px; }
+.df { display: flex; gap: 8px; padding: 12px 20px; border-top: 1px solid var(--line); align-items: center; }
+#toast { position: fixed; left: 50%; translate: -50% 0; bottom: 104px; z-index: 30; background: #fff; color: #17181a; border-radius: 6px; padding: 10px 14px; max-width: 380px; box-shadow: 0 10px 34px rgba(0, 0, 0, .45); display: flex; gap: 10px; align-items: center; }
+#toast svg { color: #16824d; }
+
+/* ---------- стартовый экран ---------- */
+#home { height: 100%; overflow: auto; background: var(--panel); }
+#home header { display: flex; align-items: center; height: 64px; padding: 0 32px; background: var(--base); }
+#home header .logo { height: 22px; }
+.hb { max-width: 1120px; margin: 0 auto; padding: 34px 32px; }
+.drop { display: flex; align-items: center; gap: 22px; border: 1.5px dashed #5b5f65; border-radius: 8px; padding: 26px 28px; }
+.drop h1 { font-size: 22px; font-weight: 600; margin: 0 0 3px; line-height: 1.25; }
+.drop p { margin: 0; color: var(--muted); max-width: 58ch; }
+.drop .go { margin-left: auto; display: flex; gap: 8px; }
+.ph { display: flex; align-items: center; margin: 34px 0 12px; gap: 12px; }
+.ph h2 { font-size: 17px; font-weight: 600; margin: 0; }
+.ph .find { margin: 0 0 0 auto; width: 240px; }
+.tbl { width: 100%; border-collapse: collapse; }
+.tbl th { text-align: left; font-weight: 400; color: var(--muted); padding: 6px 12px; border-bottom: 1px solid var(--line); }
+.tbl td { padding: 8px 12px; border-bottom: 1px solid var(--line); height: 72px; }
+.tbl tbody tr { cursor: pointer; } .tbl tbody tr:hover { background: #282a2e; }
+.tbl .th { width: 100px; height: 58px; background: var(--bench); border-radius: var(--r); display: grid; place-items: center; overflow: hidden; color: #8d9197; }
+.tbl .th img { width: 100%; height: 100%; object-fit: cover; }
+.tbl b { font-weight: 600; font-size: 14px; } .tbl small { display: block; color: var(--muted); font-size: 12px; }
+.st { display: inline-flex; align-items: center; gap: 7px; }
+.st.ok { color: var(--ok); } .st.w { color: var(--review); }
+
+@media (max-width: 1180px) { #work { grid-template-columns: 240px minmax(0, 1fr) 290px; } #saved, .tools label span { display: none; } }
+@media (max-width: 860px) {
+  #work { grid-template-columns: minmax(0, 1fr); grid-template-rows: 48px 46vh minmax(0, 1fr) 62px 28px; }
+  #stage { order: 0; } #left { order: 1; } #strip { order: 2; } #foot { order: 3; } #right { display: none; }
+  .drop { flex-direction: column; align-items: flex-start; } .drop .go { margin-left: 0; }
+  #top .dev span:last-child, .vsep, .tools.r { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) { #toast { animation: in .18s ease-out; } @keyframes in { from { opacity: 0; transform: translateY(-6px); } } }
+</style>
+<script type="importmap">@@IMPORTMAP@@</script>
+</head>
+<body>
+@@SPRITE@@
+
+<div id="home" hidden>
+  <header><span class="logo-slot"></span><span class="grow"></span><button class="btn quiet" data-send><svg class="i"><use href="#i-glasses"/></svg>Подключить очки</button></header>
+  <div class="hb">
+    <div class="drop">
+      <svg class="i" style="width:34px;height:34px;stroke-width:1.25"><use href="#i-box"/></svg>
+      <div><h1>Перетащите сюда сборку STEP</h1><p>Studio разберёт её на детали и предложит порядок сборки. Файл остаётся на этом компьютере.</p></div>
+      <div class="go"><button class="btn" data-open>Открыть пример</button><button class="btn main"><svg class="i"><use href="#i-upload"/></svg>Выбрать файл</button></div>
+    </div>
+    <div class="ph"><h2>Проекты</h2><div class="find"><svg class="i"><use href="#i-search"/></svg><input placeholder="Найти проект" aria-label="Найти проект"></div></div>
+    <table class="tbl"><thead><tr><th></th><th>Название</th><th>Состав</th><th>Готовность</th><th>Изменён</th><th></th></tr></thead><tbody id="rows"></tbody></table>
+  </div>
+</div>
+
+<div id="work">
+  <div id="top">
+    <button class="logo-btn" data-home title="Все проекты"><span class="logo-slot"></span></button>
+    <button class="btn quiet" data-home><span class="proj">Редукторный модуль</span><svg class="i"><use href="#i-chevron-down"/></svg></button>
+    <span class="vsep"></span>
+    <button class="btn quiet icon" id="undo" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled><svg class="i"><use href="#i-undo-2"/></svg></button>
+    <button class="btn quiet icon" title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть" disabled><svg class="i"><use href="#i-redo-2"/></svg></button>
+    <span id="saved">Все изменения сохранены</span>
+    <span class="grow"></span>
+    <button class="btn quiet dev" data-send title="Состояние подключения очков"><span class="dot ok"></span><span>Rokid Glasses на связи</span></button>
+    <span class="split"><button class="btn main" id="send"><svg class="i"><use href="#i-glasses"/></svg>На очки</button><button class="btn main" id="sendMore" aria-label="Способы отправки"><svg class="i" style="margin:auto"><use href="#i-chevron-down"/></svg></button></span>
+  </div>
+
+  <aside class="pane" id="left">
+    <div class="tabs" role="tablist"><button role="tab" data-tab="steps" aria-selected="true">Шаги<b id="nSteps"></b></button><button role="tab" data-tab="parts" aria-selected="false">Детали<b id="nParts"></b></button></div>
+    <div class="find"><svg class="i"><use href="#i-search"/></svg><input id="q" placeholder="Найти шаг или деталь" aria-label="Найти шаг или деталь"></div>
+    <div class="scroll" id="list"></div>
+    <div class="tip" id="tip"></div>
+  </aside>
+
+  <section id="stage">
+    <div class="tools">
+      <button class="btn icon" data-view="iso" title="Изометрия" aria-label="Изометрия"><svg class="i"><use href="#i-rotate-3d"/></svg></button>
+      <button class="btn" data-view="front">Спереди</button><button class="btn" data-view="top">Сверху</button><button class="btn" data-view="side">Сбоку</button>
+      <button class="btn icon" id="fit" title="Показать всё" aria-label="Показать всё"><svg class="i"><use href="#i-maximize"/></svg></button>
+    </div>
+    <div class="tools r">
+      <label><span>Разлёт</span><input type="range" id="explode" min="0" max="1" step=".01" value="0" aria-label="Разлёт"></label>
+      <button class="btn icon" id="iso" title="Показать только детали шага" aria-label="Показать только детали шага"><svg class="i"><use href="#i-focus"/></svg></button>
+      <button class="btn" id="ar" aria-pressed="false"><svg class="i"><use href="#i-glasses"/></svg>Как на очках</button>
+    </div>
+    <div id="hud" hidden><small></small><span></span></div>
+    <div id="tag3d" hidden></div>
+  </section>
+
+  <aside class="pane" id="right"></aside>
+
+  <div id="strip">
+    <button class="btn quiet icon" id="prev" title="Предыдущий шаг" aria-label="Предыдущий шаг"><svg class="i"><use href="#i-skip-back"/></svg></button>
+    <button class="btn icon" id="play" title="Проиграть сборку (пробел)" aria-label="Проиграть сборку"><svg class="i"><use href="#i-play"/></svg></button>
+    <button class="btn quiet icon" id="next" title="Следующий шаг" aria-label="Следующий шаг"><svg class="i"><use href="#i-skip-forward"/></svg></button>
+    <div id="segs"></div><div id="count"></div>
+  </div>
+  <div id="foot"><button id="issuesBtn"></button><span class="grow"></span><span>17 деталей, 8 шагов</span><span>Макет: правки не сохраняются</span></div>
+</div>
+
+<div class="pop" id="issues" hidden></div>
+<div class="pop" id="sendMenu" hidden>
+  <button data-do="wifi"><svg class="i"><use href="#i-wifi"/></svg><span>По Wi‑Fi<small>1 очки на связи, заберут пакет сами</small></span></button>
+  <button data-do="usb"><svg class="i"><use href="#i-usb"/></svg><span>По кабелю USB<small>Кабель не подключён</small></span></button>
+  <button data-do="file"><svg class="i"><use href="#i-download"/></svg><span>Скачать файл .stark<small>Для флешки или архива</small></span></button>
+</div>
+<div id="toast" role="status" hidden><svg class="i"><use href="#i-circle-check"/></svg><span></span></div>
+
+<dialog id="dlg">
+  <div class="dh">Подключение очков<button class="btn quiet icon" data-close aria-label="Закрыть"><svg class="i"><use href="#i-x"/></svg></button></div>
+  <div class="two">
+    <div class="qr">@@QR@@</div>
+    <div>
+      <ol><li>Подключите очки к той же сети Wi‑Fi, что и этот компьютер.</li><li>На Rokid: двойное касание, затем «Wi‑Fi: подключить к Studio».</li><li>Посмотрите на код с 30–50 см. Либо один раз отправьте пакет по кабелю, и очки подключатся сами.</li></ol>
+      <div class="devrow"><span class="dot ok"></span><span>Rokid Glasses<small>На связи, загружена последняя версия</small></span></div>
+      <div class="devrow"><svg class="i"><use href="#i-usb"/></svg><span>Кабель USB<small>Не подключён</small></span></div>
+    </div>
+  </div>
+  <div class="df"><button class="btn quiet">Новый QR-код</button><button class="btn quiet">Выключить Wi‑Fi</button><span class="grow"></span><button class="btn main" data-do="wifi">Отправить на очки</button></div>
+</dialog>
+
+<script type="application/json" id="data">@@DATA@@</script>
+<script id="glb" type="text/plain">@@GLB@@</script>
+<template id="logo">@@LOGO@@</template>
+<script type="module">
+import * as THREE from 'three';
+import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+const $ = (s) => document.querySelector(s), $$ = (s) => [...document.querySelectorAll(s)];
+const ico = (n) => `<svg class="i"><use href="#i-${n}"/></svg>`;
+const D = JSON.parse($('#data').textContent);
+const name = Object.fromEntries(D.parts.map((p) => [p.id, p.name.replace(/:\d+$/, '')]));
+const S = D.steps, all = (s) => [...s.parts, ...s.fasteners.flatMap((f) => f.partIds)];
+const st = { sel: 5, tab: 'steps', lang: 'ru', hover: null, isolate: false, ar: false, playing: null, explode: 0 };
+$$('.logo-slot').forEach((e) => e.append($('#logo').content.cloneNode(true)));
+
+// ---------- 3D ----------
+const stage = $('#stage');
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); stage.prepend(renderer.domElement);
+const scene = new THREE.Scene(), camera = new THREE.PerspectiveCamera(32, 1, 0.001, 50);
+const ctl = new OrbitControls(camera, renderer.domElement); ctl.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x55585e, 2.1));
+const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(1, 2, 1.4); scene.add(key);
+const rim = new THREE.DirectionalLight(0xffffff, .9); rim.position.set(-2, .6, -1.5); scene.add(rim);
+const CUR = new THREE.Color(0x22c3ee), FAST = new THREE.Color(0xff8a1f);
+const bin = Uint8Array.from(atob($('#glb').textContent), (c) => c.charCodeAt(0));
+const gltf = await new GLTFLoader().parseAsync(bin.buffer, '');
+const root = gltf.scene; scene.add(root);
+const calm = (c) => { const l = c.r * .3 + c.g * .59 + c.b * .11; return new THREE.Color(l, l, l).lerp(c, .14).multiplyScalar(.8); };
+const obj = {}, base = {};
+for (const p of D.parts) {
+  const o = root.getObjectByName(p.id); if (!o) continue;
+  obj[p.id] = o; const mats = [];
+  o.traverse((m) => { if (m.isMesh) { m.material = m.material.clone(); m.userData.pid = p.id; m.material.userData.c = calm(m.material.color); mats.push(m.material); } });
+  base[p.id] = { pos: o.position.clone(), mats };
+}
+const box = new THREE.Box3().setFromObject(root), C = box.getCenter(new THREE.Vector3()), R = box.getSize(new THREE.Vector3()).length();
+const grid = new THREE.GridHelper(R * 5, 40, 0x565a60, 0x494c52); grid.position.y = box.min.y; scene.add(grid);
+camera.near = R / 100; camera.far = R * 40;
+const VIEW = { iso: [1, .75, 1.25], front: [0, .12, 1], top: [0, 1, .001], side: [1, .12, 0] };
+let fly = null;
+const view = (v) => { fly = C.clone().add(new THREE.Vector3(...VIEW[v]).normalize().multiplyScalar(R * 2.15)); };
+const cut = () => { view('iso'); camera.position.copy(fly); fly = null; ctl.target.copy(C); };
+cut();
+const size = () => { const w = stage.clientWidth, h = stage.clientHeight; if (!w || !h) return; renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); };
+new ResizeObserver(size).observe(stage); size();
+const pathOf = (s, pid) => s.partPaths?.[pid] || s.fasteners.map((f) => f.partPaths?.[pid]).find(Boolean) || null;
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+let t0 = performance.now();
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (fly) { camera.position.lerp(fly, .16); ctl.target.lerp(C, .16); if (camera.position.distanceTo(fly) < R * .004) fly = null; }
+  ctl.update();
+  const ph = ((t - t0) % 2600) / 2600, e = still ? 1 : ph < .55 ? 1 - Math.pow(1 - ph / .55, 3) : 1;
+  S.forEach((s, i) => {
+    const fast = new Set(s.fasteners.flatMap((f) => f.partIds));
+    for (const pid of all(s)) {
+      const o = obj[pid], b = base[pid]; if (!o) continue;
+      o.position.copy(b.pos);
+      const p = pathOf(s, pid)?.[0];
+      if (p) {
+        const v = new THREE.Vector3(...p);
+        if (st.explode && i) o.position.add(v.clone().normalize().multiplyScalar(st.explode * R * 1.1 * i / S.length));
+        if (i === st.sel) o.position.add(v.multiplyScalar(Math.max(0, 1 - e)));
+      }
+      o.visible = st.isolate ? i === st.sel : !(st.ar && i > st.sel);
+      const on = i === st.sel, hot = st.hover === pid, c = fast.has(pid) ? FAST : CUR;
+      for (const m of b.mats) {
+        m.color.copy(on ? c : m.userData.c); m.emissive?.copy(hot ? new THREE.Color(0xffffff) : c).multiplyScalar(hot ? .28 : on ? .22 : 0);
+        const tr = i > st.sel && !hot; if (m.transparent !== tr) { m.transparent = tr; m.needsUpdate = true; } // шейдер зависит от прозрачности
+        m.opacity = m.transparent ? .16 : 1; m.depthWrite = !m.transparent;
+      }
+    }
+  });
+  renderer.setClearColor(st.ar ? 0x000000 : 0x3b3e43); grid.visible = !st.ar;
+  renderer.render(scene, camera);
+}
+requestAnimationFrame(frame);
+const ray = new THREE.Raycaster();
+const pick = (ev) => {
+  const r = renderer.domElement.getBoundingClientRect();
+  ray.setFromCamera(new THREE.Vector2((ev.clientX - r.left) / r.width * 2 - 1, 1 - (ev.clientY - r.top) / r.height * 2), camera);
+  return ray.intersectObject(root, true).find((h) => h.object.material.opacity > .5 && obj[h.object.userData.pid]?.visible)?.object.userData.pid || null;
+};
+let down = null;
+renderer.domElement.onpointerdown = (e) => { down = [e.clientX, e.clientY]; fly = null; };
+renderer.domElement.onpointermove = (e) => {
+  if (e.buttons) return;
+  const pid = pick(e), r = stage.getBoundingClientRect(); hover(pid);
+  $('#tag3d').hidden = !pid; if (pid) { $('#tag3d').textContent = name[pid]; $('#tag3d').style.left = e.clientX - r.left + 'px'; $('#tag3d').style.top = e.clientY - r.top + 'px'; }
+};
+renderer.domElement.onpointerleave = () => { hover(null); $('#tag3d').hidden = true; };
+renderer.domElement.onpointerup = (e) => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 4) return;
+  const pid = pick(e), i = S.findIndex((s) => pid && all(s).includes(pid)); if (i >= 0) select(i);
+};
+function hover(pid) { if (st.hover === pid) return; st.hover = pid; $$('[data-pid]').forEach((e) => e.classList.toggle('hot', e.dataset.pid === pid)); }
+document.addEventListener('mouseover', (e) => { const p = e.target.closest?.('[data-pid]'); if (p) hover(p.dataset.pid); else if (e.target !== renderer.domElement) hover(null); });
+
+// ---------- данные экрана ----------
+const hint = (s, l = st.lang) => D.hints[l]?.[s.hintKey] || '';
+const issues = () => S.flatMap((s, i) => [s.review && { i, k: 'w', t: s.review }, !hint(s, 'ru') && { i, k: 'e', t: 'Нет подсказки на русском' }].filter(Boolean));
+const title = (s) => s.short || s.parts.map((p) => name[p]).filter((x, i, a) => a.indexOf(x) === i).join(', ') + (s.parts.length > 1 ? ` ×${s.parts.length}` : '');
+const esc = (x) => x.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function drawList() {
+  const q = $('#q').value.trim().toLowerCase(), L = $('#list');
+  $('#nSteps').textContent = S.length; $('#nParts').textContent = D.parts.length;
+  if (st.tab === 'steps') {
+    L.innerHTML = S.map((s, i) => [s, i]).filter(([s]) => !q || (title(s) + all(s).map((p) => name[p])).toLowerCase().includes(q)).map(([s, i]) => {
+      const f = s.fasteners.map((x) => `<i>${esc(x.name.replace(/ (DIN|ISO).*/, ''))} ×${x.qty}</i>`).join(', ');
+      return `<button class="step${i === st.sel ? ' sel' : ''}" data-i="${i}" draggable="true"><span class="n">${i + 1}</span><span><div class="t">${esc(title(s))}</div>${f ? `<div class="s">${f}</div>` : ''}</span><span class="flag">${s.review ? `<span class="w" title="${esc(s.review)}">${ico('triangle-alert')}</span>` : ''}${hint(s, 'ru') ? '' : `<span class="e" title="Нет подсказки">${ico('message-square-warning')}</span>`}</span></button>`;
+    }).join('');
+    $('#tip').textContent = 'Перетащите шаг, чтобы изменить порядок.';
+  } else {
+    L.innerHTML = D.parts.filter((p) => !q || p.name.toLowerCase().includes(q)).map((p) => {
+      const i = S.findIndex((s) => all(s).includes(p.id)), f = p.tags.includes('fastener');
+      return `<button class="part${f ? ' fast' : ''}" data-pid="${p.id}" data-i="${i}" draggable="true">${ico(f ? 'wrench' : 'box')}<span>${esc(p.name.replace(/:(\d+)$/, ' №$1'))}</span><small>шаг ${i + 1}</small></button>`;
+    }).join('');
+    $('#tip').textContent = 'Перетащите деталь на сегмент ленты внизу, чтобы перенести её в другой шаг.';
+  }
+}
+function drawRight() {
+  const s = S[st.sel], h = hint(s);
+  $('#right').innerHTML = `<div class="h"><span class="num">Шаг ${st.sel + 1} из ${S.length}</span><input id="ttl" aria-label="Название шага" value="${esc(title(s))}"></div>
+  <div class="scroll">${s.review ? `<div class="warnbox">${ico('triangle-alert')}<span>${esc(s.review)}</span><button id="okrev">Проверено</button></div>` : ''}
+  <div class="sec"><h3>Подсказка на очках<span class="lang">${['ru', 'kk', 'en'].map((l) => `<button data-lang="${l}" aria-selected="${l === st.lang}" class="${hint(s, l) ? '' : 'miss'}">${l}</button>`).join('')}</span></h3>
+    <textarea class="inp" id="hint" rows="3" aria-label="Подсказка" placeholder="Что сделать на этом шаге">${esc(h)}</textarea>
+    <div class="under"><button id="gen">${ico('sparkles')}${h ? 'Предложить другой текст' : 'Написать подсказку'}</button><span id="len">${h.length} из 80</span></div></div>
+  <div class="sec"><h3>Детали<span>${s.parts.length}</span></h3>${s.parts.map((p) => `<div class="line" data-pid="${p}">${ico('box')}${esc(name[p])}</div>`).join('')}</div>
+  ${s.fasteners.length ? `<div class="sec"><h3>Крепёж<span>${s.fasteners.reduce((a, f) => a + f.qty, 0)}</span></h3>${s.fasteners.map((f) => `<div class="line fast" data-pid="${f.partIds[0]}">${ico('wrench')}<span>${esc(f.name)} ×${f.qty}</span><span class="q"><input class="inp" aria-label="Момент затяжки" placeholder="–" value="${f.torqueNm ?? ''}">Н·м</span></div>`).join('')}</div>` : ''}
+  <div class="sec"><h3>Инструмент</h3><input class="inp" aria-label="Инструмент" placeholder="Например, шестигранник 5 мм" value="${esc(s.tool || '')}"></div>
+  <div class="sec"><h3>Проверки</h3><textarea class="inp" rows="2" aria-label="Проверки" placeholder="По одной в строке">${esc(s.checks.join('\n'))}</textarea></div></div>
+  <div class="acts"><button class="btn">${ico('scissors')}Разделить</button><button class="btn">${ico('merge')}Объединить</button><span class="grow"></span><button class="btn quiet icon" title="Удалить шаг" aria-label="Удалить шаг">${ico('trash-2')}</button></div>`;
+  $('#hint').oninput = (e) => { (D.hints[st.lang] ||= {})[s.hintKey] = e.target.value; $('#len').textContent = `${e.target.value.length} из 80`; drawList(); drawStrip(); drawHud(); };
+  $('#gen').onclick = () => { (D.hints[st.lang] ||= {})[s.hintKey] = s.demoHint?.[st.lang] || h; draw(); };
+  if (s.review) $('#okrev').onclick = () => { s.review = null; draw(); };
+  $$('[data-lang]').forEach((b) => b.onclick = () => { st.lang = b.dataset.lang; drawRight(); drawHud(); });
+}
+function drawStrip() {
+  const iss = issues();
+  $('#segs').innerHTML = S.map((s, i) => { const k = iss.find((x) => x.i === i); return `<button data-i="${i}" title="Шаг ${i + 1}: ${esc(title(s))}" style="flex:${1 + Math.sqrt(all(s).length)}" class="${i < st.sel ? 'done' : i === st.sel ? 'cur' : ''}${k ? ' flagged' + (k.k === 'e' ? ' bad' : '') : ''}">${i + 1}</button>`; }).join('');
+  $('#count').textContent = `${st.sel + 1} из ${S.length}`;
+  const b = $('#issuesBtn'); b.className = iss.length ? '' : 'clean';
+  b.innerHTML = iss.length ? `${ico('triangle-alert')}Перед отправкой исправить: ${iss.length}` : `${ico('circle-check')}Готово к отправке`;
+  $('#issues').innerHTML = iss.map((x) => `<button data-i="${x.i}"><span class="${x.k}">${ico(x.k === 'w' ? 'triangle-alert' : 'message-square-warning')}</span><span>Шаг ${x.i + 1}. ${esc(x.t)}</span></button>`).join('');
+  if (!iss.length) $('#issues').hidden = true;
+}
+function drawHud() { $('#hud').hidden = !st.ar; $('#hud small').textContent = `Шаг ${st.sel + 1} из ${S.length}`; $('#hud span').textContent = hint(S[st.sel]) || hint(S[st.sel], 'ru') || title(S[st.sel]); }
+function draw() { drawList(); drawRight(); drawStrip(); drawHud(); }
+function select(i) { st.sel = Math.max(0, Math.min(S.length - 1, i)); t0 = performance.now(); draw(); $('.step.sel')?.scrollIntoView({ block: 'nearest' }); }
+
+// ---------- действия ----------
+const toast = (m) => { const t = $('#toast'); t.querySelector('span').textContent = m; t.hidden = false; clearTimeout(toast.t); toast.t = setTimeout(() => { t.hidden = true; }, 4200); };
+const screen = (home) => { $('#home').hidden = !home; $('#work').hidden = home; if (!home) size(); };
+const play = (on) => { clearInterval(st.playing); st.playing = on ? setInterval(() => st.sel >= S.length - 1 ? play(false) : select(st.sel + 1), 2600) : null; $('#play').innerHTML = ico(on ? 'pause' : 'play'); };
+document.addEventListener('click', (e) => {
+  const c = (s) => e.target.closest(s);
+  if (!c('#issues') && !c('#issuesBtn')) $('#issues').hidden = true;
+  if (!c('#sendMenu') && !c('#sendMore')) $('#sendMenu').hidden = true;
+  if (c('[data-i]')) { select(+c('[data-i]').dataset.i); $('#issues').hidden = true; }
+  if (c('[data-home]')) { play(false); thumbs(); screen(true); }
+  if (c('[data-open]')) screen(false);
+  if (c('[data-send]')) $('#dlg').showModal();
+  if (c('[data-close]')) $('#dlg').close();
+  if (c('[data-view]')) view(c('[data-view]').dataset.view);
+  const d = c('[data-do]')?.dataset.do;
+  if (d || c('#send')) {
+    $('#sendMenu').hidden = true; if ($('#dlg').open) $('#dlg').close();
+    const bad = issues().find((x) => x.k === 'e');
+    if (bad) { select(bad.i); $('#issues').hidden = false; }
+    else toast(d === 'usb' ? 'Подключите очки кабелем и повторите' : d === 'file' ? 'Файл .stark сохранён' : 'Отправлено. Rokid Glasses откроют сборку через пару секунд');
+  }
+});
+$('#sendMore').onclick = () => { $('#sendMenu').hidden = !$('#sendMenu').hidden; };
+$('#issuesBtn').onclick = () => { $('#issues').hidden = !$('#issues').hidden || !issues().length; };
+$$('[data-tab]').forEach((b) => b.onclick = () => { st.tab = b.dataset.tab; $$('[data-tab]').forEach((x) => x.setAttribute('aria-selected', x === b)); drawList(); });
+$('#q').oninput = drawList; $('#fit').onclick = () => view('iso');
+$('#explode').oninput = (e) => { st.explode = +e.target.value; };
+$('#iso').onclick = (e) => { st.isolate = !st.isolate; e.currentTarget.classList.toggle('on', st.isolate); };
+$('#ar').onclick = (e) => { st.ar = !st.ar; e.currentTarget.classList.toggle('on', st.ar); e.currentTarget.setAttribute('aria-pressed', st.ar); drawHud(); };
+$('#prev').onclick = () => select(st.sel - 1); $('#next').onclick = () => select(st.sel + 1); $('#play').onclick = () => play(!st.playing);
+document.addEventListener('keydown', (e) => {
+  if (/INPUT|TEXTAREA/.test(document.activeElement?.tagName) || $('#dlg').open || $('#work').hidden) return;
+  if (['ArrowRight', 'ArrowDown'].includes(e.key)) { e.preventDefault(); select(st.sel + 1); }
+  if (['ArrowLeft', 'ArrowUp'].includes(e.key)) { e.preventDefault(); select(st.sel - 1); }
+  if (e.key === ' ' && document.activeElement?.tagName !== 'BUTTON') { e.preventDefault(); play(!st.playing); }
+});
+// перетаскивание в макете: порядок шагов и перенос детали на сегмент ленты
+let drag = null;
+document.addEventListener('dragstart', (e) => { const el = e.target.closest?.('.step, .part'); if (!el) return; drag = { pid: el.dataset.pid, i: +el.dataset.i }; e.dataTransfer.setData('text/plain', ''); });
+document.addEventListener('dragover', (e) => { if (drag && e.target.closest?.('.step, #segs button')) e.preventDefault(); });
+document.addEventListener('drop', (e) => {
+  const to = e.target.closest?.('.step, #segs button'); if (!drag || !to) return; e.preventDefault();
+  const j = +to.dataset.i;
+  if (drag.pid) {
+    const from = S[drag.i], fs = from.fasteners.some((f) => f.partIds.includes(drag.pid));
+    if (fs || from.parts.length < 2 || j === drag.i) toast(fs ? 'В макете крепёж не переносится' : 'В шаге должна остаться хотя бы одна деталь');
+    else { from.parts = from.parts.filter((p) => p !== drag.pid); S[j].parts.push(drag.pid); (S[j].partPaths ||= {})[drag.pid] = from.partPaths[drag.pid]; select(j); }
+  } else { const [s] = S.splice(drag.i, 1); S.splice(j, 0, s); select(j); }
+  drag = null;
+});
+
+let shot = '';
+function thumbs() {
+  if (!shot) { const c = document.createElement('canvas'); c.width = 400; c.height = 232; const g = renderer.domElement, w = Math.min(g.width, g.height * 1.72), h = w / 1.72; c.getContext('2d').drawImage(g, (g.width - w) / 2, (g.height - h) / 2, w, h, 0, 0, 400, 232); shot = c.toDataURL(); }
+  const n = issues().length;
+  const rows = [['Редукторный модуль', 'gearbox_module.step', '17 деталей, 8 шагов', n ? ['w', `Исправить: ${n}`] : ['ok', 'Готов к отправке'], 'сегодня, 14:20', shot],
+    ['Стенд', 'stand_400.step', '385 деталей', ['w', 'Исправить: 12'], 'вчера, 18:05', ''], ['Захват робота', 'robot_gripper.step', '34 детали', ['ok', 'Отправлен на очки'], '16 декабря', '']];
+  $('#rows').innerHTML = rows.map((r) => `<tr data-open tabindex="0"><td style="width:124px"><div class="th">${r[5] ? `<img alt="" src="${r[5]}">` : ico('box')}</div></td><td><b>${r[0]}</b><small>${r[1]}</small></td><td>${r[2]}</td><td><span class="st ${r[3][0]}">${ico(r[3][0] === 'ok' ? 'circle-check' : 'triangle-alert')}${r[3][1]}</span></td><td>${r[4]}</td><td style="width:40px"><span class="btn quiet icon" title="Переименовать, копировать, удалить">${ico('ellipsis')}</span></td></tr>`).join('');
+}
+draw();
+if (location.hash === '#home') setTimeout(() => { thumbs(); screen(true); }, 600);
+window.ready = true;
+</script>
+</body>
+</html>
