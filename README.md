@@ -6,7 +6,7 @@
 ```
 studio/   Stark Studio: Python + OpenCascade + веб-редактор (этот MVP)
 spec/     формат пакета .stark (контракт между Studio и плеером)
-player/   Stark Player: rokid/ — приложение для Rokid Glasses (пакеты по USB-кабелю); Unity для XREAL (впереди)
+player/   Stark Player: rokid/ — приложение для Rokid Glasses (пакеты по USB-кабелю или Wi‑Fi); Unity для XREAL (впереди)
 samples/  тестовая сборка «Редукторный модуль» (STEP) и готовый .stark
 ```
 
@@ -81,6 +81,12 @@ player/rokid/build.sh                          # собрать APK плеера
 stark-studio glasses devices                   # очки и версия Stark на них
 stark-studio glasses send <id проекта | x.stark>   # или кнопка «На очки» в редакторе
 ```
+
+По Wi‑Fi: в редакторе кнопка «Wi‑Fi» показывает QR-код, очки читают его камерой (меню очков
+«Wi‑Fi: подключить к Studio») или получают адрес при первой отправке по кабелю; дальше «На очки»
+работает без кабеля. Для очков открывается только порт 8041 и только с отправленным пакетом
+(протокол: [`spec/stark-link-v1.md`](spec/stark-link-v1.md)); `stark-studio serve --link` включает
+передачу сразу. В Docker задайте `STARK_LINK_ADVERTISE=<IP компьютера>`.
 
 Переменные окружения: `STARK_WORKSPACE` (где хранить проекты, по умолчанию `~/.stark-studio/projects`),
 `ANTHROPIC_API_KEY` или `OPENROUTER_API_KEY` (подсказки LLM), `STARK_LLM_PROVIDER` (`anthropic` |

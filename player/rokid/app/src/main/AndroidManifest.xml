@@ -1,7 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Пакеты приходят только по USB-кабелю (adb): сеть и разрешения на память не нужны.
-     Камера нужна для режима «на листе»: очки следят за QR-меткой на столе (кадры не сохраняются). -->
+<!-- Пакеты приходят по USB-кабелю (adb) или по Wi‑Fi из Stark Studio в локальной сети
+     (spec/stark-link-v1.md: HTTP на порт 8041, доступ по токену из QR). Разрешения на память не нужны.
+     Камера: режим «на листе» (QR-метка на столе) и чтение QR-кода Studio при подключении к Wi‑Fi;
+     кадры не сохраняются. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
 
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
@@ -16,7 +20,8 @@
         android:icon="@drawable/ic_stark"
         android:label="Stark"
         android:supportsRtl="false"
-        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen">
+        android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+        android:usesCleartextTraffic="true">
 
         <activity
             android:name=".MainActivity"

@@ -21,12 +21,15 @@ import org.json.JSONObject;
 
 import app.stark.rokid.core.StarkFormatException;
 import app.stark.rokid.core.StarkPackage;
+import app.stark.rokid.core.StudioLink;
 
 /**
  * Пакеты на очках. Studio по USB-кабелю (adb push) кладёт в files/inbox/ файл X.stark, затем
  * сигнал current.json {file, sha256}. Приложение раз в секунду проверяет сигнал, открывает пакет
  * и пишет ответ в files/status.json: Studio читает его и понимает, что пакет открыт.
- * Своё состояние (шаг, настройки) хранится в SharedPreferences.
+ * Пакеты по Wi‑Fi ({@link WifiLink}) кладутся в тот же inbox с тем же сигналом ({@link #deliver}).
+ * Сопряжение для Wi‑Fi приходит QR-кодом или файлом inbox/link.json (Studio кладёт его по кабелю).
+ * Своё состояние (шаг, настройки, сопряжение) хранится в SharedPreferences.
  */
 final class PackageStore {
     static final String TAG = "StarkStore";
@@ -54,7 +57,7 @@ final class PackageStore {
 
     private final Context ctx;
     private final SharedPreferences prefs;
-    private final File root, inbox, signal, status;
+    private final File root, inbox, signal, status, linkFile;
     private long signalStamp = -1;
 
     PackageStore(Context ctx) {
@@ -66,6 +69,7 @@ final class PackageStore {
         if (!inbox.isDirectory() && !inbox.mkdirs()) Log.w(TAG, "не удалось создать " + inbox);
         signal = new File(inbox, "current.json");
         status = new File(root, "status.json");
+        linkFile = new File(inbox, "link.json");
     }
 
     // ---------- сигнал от Studio ----------
@@ -85,6 +89,61 @@ final class PackageStore {
             Log.w(TAG, "сигнал не читается: " + e);
             return null;
         }
+    }
+
+    /**
+     * Пакет, скачанный по Wi‑Fi: в inbox/<id>.stark (через .part) и сигнал current.json, как от Studio
+     * по кабелю. Вызывается из потока {@link WifiLink}; переименование атомарно, поэтому опрос сигнала
+     * в потоке интерфейса видит либо старый, либо новый сигнал целиком.
+     */
+    synchronized void deliver(byte[] data, String id, String sha, String via) throws IOException {
+        String safe = id == null ? "" : id.replaceAll("[^A-Za-z0-9_.-]+", "-").replaceAll("^[-.]+|[-.]+$", "");
+        String name = (safe.isEmpty() ? "package" : safe.length() > 60 ? safe.substring(0, 60) : safe) + ".stark";
+        writeAtomic(new File(inbox, name), data);
+        try {
+            JSONObject j = new JSONObject().put("file", name).put("sha256", sha).put("via", via).put("receivedAt", System.currentTimeMillis());
+            writeAtomic(signal, j.toString().getBytes(StandardCharsets.UTF_8));
+        } catch (JSONException e) {
+            throw new IOException(e);
+        }
+    }
+
+    private static void writeAtomic(File f, byte[] data) throws IOException {
+        File tmp = new File(f.getPath() + ".part");
+        try (FileOutputStream o = new FileOutputStream(tmp)) {
+            o.write(data);
+            o.getFD().sync();
+        }
+        if (!tmp.renameTo(f)) {
+            //noinspection ResultOfMethodCallIgnored
+            tmp.delete();
+            throw new IOException("Не удалось записать " + f.getName());
+        }
+    }
+
+    // ---------- сопряжение для Wi‑Fi ----------
+
+    /** Адрес Studio и токен, или null, если очки не сопряжены. */
+    StudioLink.Pairing pairing() {
+        String j = prefs.getString("link", null);
+        return j == null ? null : StudioLink.Pairing.fromJson(j);
+    }
+
+    void setPairing(StudioLink.Pairing p) {
+        prefs.edit().putString("link", p == null ? null : p.toJson()).apply();
+    }
+
+    /** Сопряжение, которое Studio положила по кабелю (inbox/link.json): забрать и удалить файл; иначе null. */
+    StudioLink.Pairing pollLinkFile() {
+        if (!linkFile.isFile()) return null;
+        StudioLink.Pairing p = null;
+        try {
+            p = StudioLink.Pairing.fromJson(new String(readFile(linkFile, 1 << 16), StandardCharsets.UTF_8));
+        } catch (IOException e) {
+            Log.w(TAG, "link.json не читается: " + e);
+        }
+        if (!linkFile.delete()) Log.w(TAG, "link.json не удалён");
+        return p;
     }
 
     /** Источник, открытый в прошлый раз (или последний сигнал, или образец). */
@@ -122,7 +181,9 @@ final class PackageStore {
         for (int i = 0; old != null && i < old.length; i++) {
             String n = old[i].getName();
             if (n.equals("current.json") || (s.file != null && n.equals(s.file))) continue;
-            if ((n.endsWith(".stark") || n.endsWith(".part")) && !old[i].delete()) Log.w(TAG, "не удалён " + n);
+            // .part моложе минуты может прямо сейчас писать WifiLink или adb
+            boolean fresh = n.endsWith(".part") && System.currentTimeMillis() - old[i].lastModified() < 60_000;
+            if ((n.endsWith(".stark") || n.endsWith(".part")) && !fresh && !old[i].delete()) Log.w(TAG, "не удалён " + n);
         }
     }
 

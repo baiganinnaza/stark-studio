@@ -19,7 +19,7 @@ All run from `studio/`. A venv already exists at `studio/.venv`.
 
 ```bash
 .venv/bin/pip install -e ".[dev]"          # install (Python 3.11+)
-.venv/bin/pytest -q                        # all tests (~15 s, 15 tests)
+.venv/bin/pytest -q                        # all tests (~30 s, 27 tests)
 .venv/bin/pytest -q -k nuts                # single test
 .venv/bin/stark-studio serve               # editor at http://127.0.0.1:8040
 .venv/bin/stark-studio process X.step -o out.stark [--up Y] [--llm]
@@ -42,6 +42,11 @@ marker (`player/rokid/marker/stark-a4.pdf`, text `STARK:A4:<qr mm>:<anchor mm>`)
 → `core/Marker` (zxing; full-frame acquisition, then tracking by rectifying the code region) →
 `core/MarkerPose` (pose from 4 points, filter). Marker frame: mm, origin at QR center, X right, Y down
 the sheet, Z into the table. `MarkerTest` renders synthetic camera frames and checks the recovered pose.
+Wi‑Fi (since 0.3.0, `studio/stark_studio/link.py`, `spec/stark-link-v1.md`): a separate LAN server on
+:8041 serves only the package sent with «На очки», guarded by a token from a QR code; the editor stays
+on 127.0.0.1. The glasses read the QR with their camera (`ArTracker.qrListener` → `core/StudioLink.parse`)
+or get `inbox/link.json` when a package is sent over USB while the link is on. `WifiLink` polls every
+3 s and drops a downloaded package into `inbox/` + `current.json`, so loading is the same path as USB.
 
 Docker: `docker compose up --build` from the repo root (workspace mounted at `./workspace`).
 

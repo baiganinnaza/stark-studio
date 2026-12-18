@@ -35,6 +35,7 @@ import java.util.concurrent.Executors;
 
 import app.stark.rokid.core.StarkPackage;
 import app.stark.rokid.core.StepText;
+import app.stark.rokid.core.StudioLink;
 import app.stark.rokid.core.TouchGesture;
 
 /**
@@ -43,7 +44,8 @@ import app.stark.rokid.core.TouchGesture;
  * Управление тачпадом на дужке: свайп вперёд/назад = следующий/предыдущий шаг (один свайп = один шаг),
  * касание = пункты проверки и повтор анимации, двойное касание = меню (долгое касание прошивка Rokid отдаёт
  * голосовому ассистенту, а двойное присылает клавишей «назад»); выход — пунктом меню.
- * Пакеты приходят по USB-кабелю (см. {@link PackageStore}), сеть не используется.
+ * Пакеты приходят по USB-кабелю (см. {@link PackageStore}) или по Wi‑Fi из Studio ({@link WifiLink}):
+ * пункт меню «Wi‑Fi: подключить к Studio» включает камеру, и очки читают QR-код с экрана Studio.
  *
  * Два режима 3D-схемы (меню «Модель»): «на листе» — модель в натуральную величину стоит на листе A4
  * с QR-меткой, камера очков следит за листом ({@link ArTracker}), и модель можно обойти со всех сторон;
@@ -61,7 +63,7 @@ public class MainActivity extends Activity {
     static final float[] SCALES = {1f, 0.5f, 2f};
     static final String[] SCALE_NAMES = {"1:1", "1:2", "2:1"};
 
-    enum Mode { WAITING, LOADING, STEP, DONE, MENU, CALIB }
+    enum Mode { WAITING, LOADING, STEP, DONE, MENU, CALIB, PAIR }
     enum Action { NEXT, PREV, OK, MENU, BACK }
 
     private PackageStore store;
@@ -105,12 +107,27 @@ public class MainActivity extends Activity {
     private final Runnable poll = new Runnable() {
         @Override
         public void run() {
+            StudioLink.Pairing link = store.pollLinkFile();
+            if (link != null) paired(link, "по кабелю");
             PackageStore.Source s = store.pollSignal();
             if (s != null && (pkg == null || s.sha256 == null || !s.sha256.equalsIgnoreCase(pkg.sha256))) load(s, true);
             if (resumed) ui.postDelayed(this, POLL_MS);
         }
     };
     private final Runnable hideBanner = () -> banner.setVisibility(View.GONE);
+
+    // Wi‑Fi: пакеты из Studio без кабеля
+    static final long PAIR_TIMEOUT_MS = 90_000;
+    private WifiLink wifi;
+    private volatile String loadedSha;
+    private String wifiText;
+    private Mode beforePair = Mode.WAITING;
+    private long lastNotStudioAt;
+    private final Runnable pairTimeout = () -> {
+        if (mode != Mode.PAIR) return;
+        endPair();
+        say("QR-код Studio не найден. Или отправьте один раз по кабелю: очки подключатся сами");
+    };
 
     @Override
     protected void onCreate(Bundle saved) {
@@ -138,6 +155,21 @@ public class MainActivity extends Activity {
         keySwipeBack = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_SWIPE_BACK");
         keyDoubleTap = KeyEvent.keyCodeFromString("KEYCODE_SPRITE_DOUBLE_TAP");
         buildUi();
+        wifi = new WifiLink(store, new WifiLink.Listener() {
+            @Override
+            public void onWifiState(String text, boolean ok, boolean changed) {
+                ui.post(() -> {
+                    wifiText = text;
+                    if (changed && mode != Mode.MENU) say(text);
+                    if (mode == Mode.WAITING) render();
+                });
+            }
+
+            @Override
+            public String loadedSha() {
+                return loadedSha;
+            }
+        });
 
         PackageStore.Source fromStudio = store.pollSignal();
         PackageStore.Source last = store.last();
@@ -229,7 +261,7 @@ public class MainActivity extends Activity {
             lp.height = show3d ? -2 : -1;
             hud.setLayoutParams(lp);
         }
-        overlay.setBackgroundColor(mode == Mode.MENU ? 0xE6000000 : Color.TRANSPARENT);
+        overlay.setBackgroundColor(mode == Mode.MENU || mode == Mode.PAIR ? 0xE6000000 : Color.TRANSPARENT);
         overlay.setVisibility(mode == Mode.STEP ? View.GONE : View.VISIBLE);
 
         switch (mode) {
@@ -250,6 +282,10 @@ public class MainActivity extends Activity {
             case CALIB:
                 overlay.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.BOTTOM);
                 overlay.setText(calibText());
+                break;
+            case PAIR:
+                overlay.setGravity(Gravity.CENTER);
+                overlay.setText(pairText());
                 break;
             default:
                 break;
@@ -276,7 +312,9 @@ public class MainActivity extends Activity {
 
     private String waitingText() {
         String err = lastError != null ? "\n\n" + lastError : "";
-        return "Stark\n\nПодключите очки кабелем к ПК\nи нажмите «На очки» в Stark Studio\n\nдвойное касание — меню (образец)" + err;
+        String w = wifiText != null ? wifiText : store.pairing() == null ? "по Wi‑Fi: меню → «Wi‑Fi: подключить к Studio»" : "Wi‑Fi: ищу Studio…";
+        return "Stark\n\nНажмите «На очки» в Stark Studio\n(очки на кабеле или в той же Wi‑Fi сети)\n" + w
+                + "\n\nдвойное касание — меню (образец)" + err;
     }
 
     private void updateFrame() {
@@ -329,7 +367,9 @@ public class MainActivity extends Activity {
         step = Math.min(store.step(p.sha256), p.steps.size() - 1);
         showChecks = false;
         animStart = System.currentTimeMillis();
-        mode = Mode.STEP;
+        loadedSha = p.sha256;
+        if (mode == Mode.PAIR) beforePair = Mode.STEP;
+        else mode = Mode.STEP;
         render();
         writeStatus(null);
         if (fromStudio) say("Открыт: " + p.productName + " (" + StepText.steps(p.steps.size()) + ")");
@@ -339,7 +379,7 @@ public class MainActivity extends Activity {
         if (fromStudio) store.setHandledSignal(s.sha256);
         lastError = (fromStudio ? "Пакет из Studio отклонён: " : "Пакет не открылся: ") + msg;
         writeStatus(lastError);
-        if (pkg == null) {
+        if (pkg == null && mode != Mode.PAIR) {
             mode = Mode.WAITING;
             render();
         } else {
@@ -413,6 +453,12 @@ public class MainActivity extends Activity {
                 else if (a == Action.NEXT) say("Это последний шаг");
                 else openMenu();
                 return;
+            case PAIR:
+                if (a == Action.MENU || a == Action.OK || a == Action.BACK) {
+                    endPair();
+                    say("Подключение по Wi‑Fi отменено");
+                }
+                return;
             default:
                 if (a == Action.MENU || a == Action.OK || a == Action.BACK) openMenu();
         }
@@ -462,6 +508,15 @@ public class MainActivity extends Activity {
         item("3D-схема: " + (show3d ? "вкл" : "выкл"), () -> {
             show3d = !show3d;
             store.setFlag("show3d", show3d);
+            render();
+        });
+        boolean linked = store.pairing() != null;
+        item(linked ? "Wi‑Fi: подключить заново (QR)" : "Wi‑Fi: подключить к Studio", this::startPair);
+        if (linked) item("Wi‑Fi: отключить", () -> {
+            store.setPairing(null);
+            wifiText = null;
+            wifi.wake();
+            say("Wi‑Fi отключён: пакеты только по кабелю");
             render();
         });
         if (source == null || !source.isSample()) item("Открыть образец", () -> load(new PackageStore.Source(null, null), false));
@@ -527,6 +582,61 @@ public class MainActivity extends Activity {
         return b;
     }
 
+    // ---------- Wi‑Fi: подключение к Studio по QR ----------
+
+    /** Включить камеру и ждать QR-код Studio (окно «Wi‑Fi» в редакторе). */
+    private void startPair() {
+        beforePair = mode;
+        mode = Mode.PAIR;
+        cameraDenied = false;
+        tracker.qrListener = text -> ui.post(() -> onPairQr(text));
+        startAr();
+        ui.removeCallbacks(pairTimeout);
+        ui.postDelayed(pairTimeout, PAIR_TIMEOUT_MS);
+        render();
+    }
+
+    private void onPairQr(String text) {
+        if (mode != Mode.PAIR) return;
+        StudioLink.Pairing p = StudioLink.parse(text);
+        if (p != null) {
+            endPair();
+            paired(p, "по QR-коду");
+        } else if (SystemClock.uptimeMillis() - lastNotStudioAt > 3000) {
+            lastNotStudioAt = SystemClock.uptimeMillis();
+            say("Это не QR-код Stark Studio: откройте в редакторе окно «Wi‑Fi»");
+        }
+    }
+
+    private void endPair() {
+        tracker.qrListener = null;
+        ui.removeCallbacks(pairTimeout);
+        if (mode == Mode.PAIR) mode = beforePair;
+        if (!anchored) tracker.stop();
+        render();
+    }
+
+    private void paired(StudioLink.Pairing p, String how) {
+        boolean same = p.equals(store.pairing());
+        store.setPairing(p);
+        wifiText = null;
+        wifi.wake();
+        if (!same) say("Wi‑Fi: подключено к Studio " + p.host() + " " + how);
+        if (mode == Mode.WAITING) render();
+    }
+
+    private CharSequence pairText() {
+        SpannableStringBuilder b = new SpannableStringBuilder("Wi‑Fi: подключение к Studio\n\n");
+        int start = b.length();
+        b.append("В Stark Studio нажмите «Wi‑Fi» и посмотрите\nна QR-код на экране с 30–50 см\n\n");
+        b.setSpan(new ForegroundColorSpan(CYAN), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        b.append(tracker.isRunning() ? "Камера включена…" : cameraDenied ? "Нет доступа к камере" : "Включаю камеру…");
+        start = b.length();
+        b.append("\n\nочки и компьютер — в одной Wi‑Fi сети\nкасание — отмена");
+        b.setSpan(new ForegroundColorSpan(GRAY), start, b.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        return b;
+    }
+
     // ---------- режим «на листе» ----------
 
     private int displayRotation() {
@@ -540,7 +650,7 @@ public class MainActivity extends Activity {
 
     /** Включить камеру для режима «на листе»; разрешение спрашивается один раз (диалог на очках). */
     private void startAr() {
-        if (!anchored || !resumed || tracker.isRunning()) return;
+        if (!(anchored || mode == Mode.PAIR) || !resumed || tracker.isRunning()) return;
         if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
             tracker.start(gyro);
             applyAr();
@@ -558,7 +668,10 @@ public class MainActivity extends Activity {
             startAr();
         } else {
             cameraDenied = true;
-            say("Нет доступа к камере: модель перед глазами");
+            if (mode == Mode.PAIR) {
+                endPair();
+                say("Нет доступа к камере: подключите Wi‑Fi, отправив пакет один раз по кабелю");
+            } else say("Нет доступа к камере: модель перед глазами");
         }
         render();
     }
@@ -742,11 +855,14 @@ public class MainActivity extends Activity {
         ui.post(arTick);
         startAr();
         applyAr();
+        wifi.start();
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        wifi.stop();
+        if (mode == Mode.PAIR && !askingCamera) endPair();
         ui.removeCallbacks(poll);
         ui.removeCallbacks(arTick);
         if (!askingCamera) tracker.stop();      // диалог разрешения тоже ставит паузу

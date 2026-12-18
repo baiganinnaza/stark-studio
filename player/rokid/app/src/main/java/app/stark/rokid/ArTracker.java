@@ -55,6 +55,14 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
         void onTrackerError(String message);
     }
 
+    /** Текст QR-кода, который не метка листа (QR подключения к Studio). Вызывается в потоке камеры. */
+    interface QrListener {
+        void onQr(String text);
+    }
+
+    /** Пока не null, каждый прочитанный «чужой» QR отдаётся сюда (режим подключения к Wi‑Fi). */
+    volatile QrListener qrListener;
+
     private final Context ctx;
     private final Listener listener;
     private final File debugFile;
@@ -434,6 +442,8 @@ final class ArTracker implements SensorEventListener, ModelRenderer.PoseSource {
         }
         Marker mk = d != null ? Marker.parse(d.text) : null;
         if (mk == null) lastDet = null;
+        QrListener ql = qrListener;
+        if (mk == null && d != null && ql != null) ql.onQr(d.text);
         if (mk != null) {
             detections++;
             float[] obj = mk.modelPoints(d.dimension);
