@@ -11,10 +11,12 @@ from pathlib import Path
 
 import numpy as np
 
+from . import __version__
 from .cad_import import read_step
 from .classify import classify
 from .geometry import normalize, part_geoms, simplify_shapes
 from .hints import LANGS, generate_hints
+from .instruct import annotate
 from .hierarchy import label_units, plan_hierarchical
 from .package import TRI_BUDGET, build_glb, build_stark, validate
 from .steps import build_steps, renumber
@@ -53,6 +55,7 @@ def run_pipeline(step_path: Path, up_axis: str = "Z", tol: float = 0.15) -> tupl
     t2 = time.time()
     steps = build_steps(pr, names, tags)
     label_units(steps, units, names)
+    physics = annotate(steps, pr, geoms, tags, names, tol)
 
     fastener_keys = {p.shape_key for p in asm.parts if "fastener" in tags[p.id]}
     meshes = simplify_shapes(asm, fastener_keys, TRI_BUDGET)
@@ -75,6 +78,8 @@ def run_pipeline(step_path: Path, up_axis: str = "Z", tol: float = 0.15) -> tupl
             "uniqueShapes": len(asm.shapes),
             "steps": len(steps),
             "triangles": tri,
+            "planner": __version__,
+            "physics": physics,
             "interferences": [list(x) for x in pr.interferences],
             "review": sum(1 for s in steps if s.get("review")),
             "timings": {"importSec": round(t1 - t0, 2), "planSec": round(t2 - t1, 2), "totalSec": round(time.time() - t0, 2)},

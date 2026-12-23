@@ -13,7 +13,7 @@ import numpy as np
 
 from .cad_import import CadAssembly
 from .geometry import PartGeom
-from .planner import PlanResult, Removal, plan
+from .planner import Memo, PlanResult, Removal, plan
 from .steps import base_name, renumber
 
 FORCED = "не вынимается по прямой"
@@ -40,7 +40,8 @@ def _merge(geoms: dict[str, PartGeom], members: list[str], uid: str) -> PartGeom
         off += len(g.world_vertices)
     aabb = np.array([np.min([g.aabb[0] for g in gs], axis=0), np.max([g.aabb[1] for g in gs], axis=0)])
     return PartGeom(id=uid, world_vertices=np.vstack(verts), faces=np.vstack(faces).astype(np.int64),
-                    aabb=aabb, volume=float(sum(g.volume for g in gs)), extents=aabb[1] - aabb[0])
+                    aabb=aabb, volume=float(sum(g.volume for g in gs)), extents=aabb[1] - aabb[0],
+                    com=np.average([g.center for g in gs], axis=0, weights=[max(g.volume, 1e-6) for g in gs]))
 
 
 def _expand(pr: PlanResult, units: dict[str, list[str]]) -> PlanResult:
@@ -57,6 +58,8 @@ def _expand(pr: PlanResult, units: dict[str, list[str]]) -> PlanResult:
             nr.per_part_dir = {m: ppd[i] for i in r.part_ids if i in ppd for m in units.get(i, [i])}  # type: ignore[attr-defined]
         if getattr(r, "group", False):
             nr.group = True  # type: ignore[attr-defined]
+        if getattr(r, "preload", False):
+            nr.preload = True  # type: ignore[attr-defined]
         removals.append(nr)
     interferences = [(units.get(a, [a])[0], units.get(b, [b])[0]) for a, b in pr.interferences]
     contacts: dict[str, set[str]] = {}
@@ -67,7 +70,7 @@ def _expand(pr: PlanResult, units: dict[str, list[str]]) -> PlanResult:
     return PlanResult(removals, interferences, contacts)
 
 
-def plan_with_units(geoms, tags, local_dirs, tol, units: dict[str, list[str]]) -> PlanResult:
+def plan_with_units(geoms, tags, local_dirs, tol, units: dict[str, list[str]], names=None, memo=None) -> PlanResult:
     """План, в котором каждая подсборка из units — одна жёсткая деталь."""
     member_of = {m: uid for uid, ms in units.items() for m in ms}
     g2: dict[str, PartGeom] = {}
@@ -83,7 +86,7 @@ def plan_with_units(geoms, tags, local_dirs, tol, units: dict[str, list[str]]) -
             t2[uid] = []  # узел целиком не крепёж, даже если внутри есть винт
             big = max(ms, key=lambda m: geoms[m].volume)
             ld2[uid] = (local_dirs or {}).get(big, [])
-    return _expand(plan(g2, t2, local_dirs=ld2, tol=tol), units)
+    return _expand(plan(g2, t2, local_dirs=ld2, tol=tol, names=names, memo=memo), units)
 
 
 def score(pr: PlanResult) -> tuple[int, int]:
@@ -97,7 +100,10 @@ def plan_hierarchical(asm: CadAssembly, geoms, tags, local_dirs, tol: float = 0.
 
     Возвращает (план, принятые узлы {uid: (имя подсборки, детали)}).
     """
-    best = plan(geoms, tags, local_dirs=local_dirs, tol=tol)
+    memo = Memo()  # общая геометрия всех прогонов: сетки, касания и рёбра блокировки считаются один раз
+    names = {p.id: p.name for p in asm.parts}
+    best = plan(geoms, tags, local_dirs=local_dirs, tol=tol, names=names, memo=memo)
+    overlaps = best.interferences  # пары настоящих деталей: в планах с узлами вместо них стоят узлы
     if score(best) == (0, 0):
         return best, {}
     cands = candidate_units(asm)
@@ -111,13 +117,14 @@ def plan_hierarchical(asm: CadAssembly, geoms, tags, local_dirs, tol: float = 0.
         flagged = {p for r in best.removals if r.review for p in r.part_ids}
         if not flagged & set(ms):
             continue  # подсборка и так планируется без проблем
-        uid = f"U{len(accepted) + 1}:{ms[0]}"
+        uid = f"U:{ms[0]}:{len(ms)}"  # уникален для состава: по id живёт кэш Memo
         trial = {u: v[1] for u, v in accepted.items()} | {uid: ms}
-        pr = plan_with_units(geoms, tags, local_dirs, tol, trial)
+        pr = plan_with_units(geoms, tags, local_dirs, tol, trial, names, memo)
         if score(pr) < score(best):
             best = pr
             accepted[uid] = (name, ms)
             taken |= set(ms)
+    best.interferences = overlaps
     return best, accepted
 
 

@@ -21,6 +21,21 @@ class PartGeom:
     aabb: np.ndarray            # (2,3)
     volume: float
     extents: np.ndarray
+    com: np.ndarray | None = None  # центр масс, мм (None: взять центр габарита)
+    shape: str | None = None       # одинаковые детали: общая форма и своя поза (для повторного использования расчётов)
+    pose: np.ndarray | None = None
+
+    @property
+    def center(self) -> np.ndarray:
+        return self.com if self.com is not None else self.aabb.mean(0)
+
+
+def relative_key(a: PartGeom, b: PartGeom) -> tuple | None:
+    """Ключ пары «форма a, форма b, взаимная поза»: у одинаковых модулей он общий, геометрия считается один раз."""
+    if a.pose is None or b.pose is None:
+        return None
+    rel = np.linalg.inv(a.pose) @ b.pose
+    return (a.shape, b.shape, tuple(np.round(rel[:3], 4).ravel() + 0.0))
 
 
 def normalize(asm: CadAssembly, up_axis: str = "Z") -> np.ndarray:
@@ -49,12 +64,17 @@ def part_geoms(asm: CadAssembly, norm: np.ndarray) -> dict[str, PartGeom]:
             out[p.id] = PartGeom(id=p.id, world_vertices=np.zeros((0, 3)), faces=np.zeros((0, 3), dtype=int),
                                  aabb=np.zeros((2, 3)), volume=0.0, extents=np.zeros(3))
             continue
+        com = None
         try:
             vol = abs(float(m.volume)) if m.is_volume else float(np.prod(m.extents))
+            com = np.asarray(m.center_mass if m.is_volume else m.centroid, float)
         except Exception:
             vol = float(np.prod(m.extents))
+        if com is not None and not np.all(np.isfinite(com)):
+            com = None
         out[p.id] = PartGeom(id=p.id, world_vertices=np.asarray(m.vertices), faces=np.asarray(m.faces),
-                             aabb=np.array(m.bounds), volume=vol, extents=np.asarray(m.extents))
+                             aabb=np.array(m.bounds), volume=vol, extents=np.asarray(m.extents), com=com,
+                             shape=p.shape_key, pose=norm @ p.transform)
     return out
 
 

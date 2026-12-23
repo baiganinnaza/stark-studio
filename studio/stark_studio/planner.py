@@ -1,8 +1,9 @@
-"""Планировщик v0: «сборка через разборку» с проверкой столкновений (FCL).
+"""Планировщик v1: «сборка через разборку» с проверкой столкновений (FCL) и равновесия (physics.py).
 
 Повторяем, пока есть детали: ищем детали, которые можно вынуть по прямой без столкновений,
-выбираем по правилам (крепёж → верхние → мелкие), вынимаем. Порядок разборки в обратную
-сторону = порядок сборки, направление извлечения в обратную сторону = путь установки.
+выбираем по правилам (крепёж → остальное не падает → верхние → мелкие), вынимаем. Порядок разборки
+в обратную сторону = порядок сборки, направление извлечения в обратную сторону = путь установки.
+В конце крепёж ставится сразу за деталью, которую он держит, если к нему ещё есть путь.
 """
 from __future__ import annotations
 
@@ -11,7 +12,8 @@ from dataclasses import dataclass, field
 import fcl
 import numpy as np
 
-from .geometry import PartGeom, shrink_mesh
+from .geometry import PartGeom, relative_key, shrink_mesh
+from .physics import Physics
 
 AXES = [np.array(v, float) for v in ([0, 0, 1], [1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, -1])]
 
@@ -31,25 +33,52 @@ class PlanResult:
     contacts: dict[str, set[str]] = field(default_factory=dict)
 
 
+class Memo:
+    """Геометрия, которая не меняется между прогонами плана одной сборки (hierarchy пробует узлы много раз).
+
+    Ключи — id деталей; у объединённых узлов id уникален для состава, поэтому записи не путаются.
+    """
+
+    def __init__(self):
+        self.objs: dict[str, object] = {}
+        self.hit: dict[tuple, bool] = {}                  # пересекаются ли в собранном виде
+        self.near: dict[tuple, bool] = {}                 # касаются ли
+        self.rel: dict[tuple[str, str], tuple | None] = {}  # взаимная поза пары
+        self.sweeps: dict[tuple, tuple | None] = {}       # уже проверенные пути, в том числе у копий модуля
+        self.edges: dict[tuple, bool] = {}                # (x, y, d): мешает ли y узлу с x уйти по d
+        self.sym: dict[str, np.ndarray | None] = {}
+        self.points: dict[tuple[str, str], tuple] = {}    # точки касания для physics
+
+
 class CollisionWorld:
-    def __init__(self, geoms: dict[str, PartGeom], tol: float):
+    def __init__(self, geoms: dict[str, PartGeom], tol: float, memo: Memo | None = None):
         self.geoms = geoms
+        self.memo = memo or Memo()
         self.ignore: set[frozenset] = set()
         self.objs = {}
         for pid, g in geoms.items():
             if len(g.faces) == 0:
+                continue
+            if pid in self.memo.objs:
+                self.objs[pid] = self.memo.objs[pid]
                 continue
             v = shrink_mesh(g.world_vertices, g.faces, tol)
             m = fcl.BVHModel()
             m.beginModel(len(v), len(g.faces))
             m.addSubModel(v.astype(np.float64), g.faces.astype(np.int32))
             m.endModel()
-            self.objs[pid] = fcl.CollisionObject(m, fcl.Transform())
+            self.objs[pid] = self.memo.objs[pid] = fcl.CollisionObject(m, fcl.Transform())
         # AABB всех деталей массивами: широкая фаза считается numpy-векторно, а не циклом по парам
         self.ids = list(geoms)
         self.index = {pid: i for i, pid in enumerate(self.ids)}
         self.lo = np.array([geoms[pid].aabb[0] for pid in self.ids], float).reshape(-1, 3)
         self.hi = np.array([geoms[pid].aabb[1] for pid in self.ids], float).reshape(-1, 3)
+
+    def rel(self, a: str, b: str) -> tuple | None:
+        k = (a, b)
+        if k not in self.memo.rel:
+            self.memo.rel[k] = relative_key(self.geoms[a], self.geoms[b])
+        return self.memo.rel[k]
 
     def overlapping(self, box: np.ndarray, idx: np.ndarray, eps: float = 0.0) -> np.ndarray:
         """Какие из деталей idx пересекают коробку box (2,3) — как _aabb_overlap, но сразу для всех."""
@@ -87,7 +116,10 @@ def contact_graph(world: "CollisionWorld", gap: float) -> dict[str, set[str]]:
         near = world.overlapping(world.geoms[a].aabb + pad, np.arange(i + 1, len(ids)))
         for j in near:
             b = ids[j]
-            if world.distance(a, b) <= gap:
+            k = world.rel(a, b) or (a, b)
+            if k not in world.memo.near:
+                world.memo.near[k] = world.distance(a, b) <= gap
+            if world.memo.near[k]:
                 adj[a].add(b)
                 adj[b].add(a)
     return adj
@@ -144,22 +176,64 @@ def removable(world: CollisionWorld, pid: str, remaining: list[str], d: np.ndarr
         cand = np.array([j for j in cand if frozenset((pid, world.ids[j])) not in world.ignore], dtype=np.int64)
     if len(cand) == 0:
         return dist
-    thin = min(float(np.min(ga.extents)), float(np.min(world.hi[cand] - world.lo[cand])))
+    o = sweep(world, pid, cand, d, dist)
+    if o is None:
+        return dist
+    if blocker is not None:
+        blocker.append(o)
+    return None
+
+
+FINE_MM = 1.0  # шаг окончательной проверки пути
+
+
+def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist: float) -> str | None:
+    """Провести деталь по d на dist мм мимо деталей cand (индексы). Возвращает первую, в которую упёрлись.
+
+    Крупный шаг быстро находит почти все столкновения; если он ничего не нашёл, путь проходится ещё раз
+    мелким шагом, чтобы тонкая стенка не проскочила между двумя положениями.
+    """
+    ga = world.geoms[pid]
+    lo, hi = world.lo[cand], world.hi[cand]
+    thin = min(float(np.min(ga.extents)), float(np.min(hi - lo)))
     step = float(np.clip(thin / 3.0, 0.5, 10.0))
     n = int(np.ceil(dist / step))
     if n > 600:
         n, step = 600, dist / 600
-    for i in range(1, n + 1):
-        off = d * (i * step)
-        for j in world.overlapping(ga.aabb + off, cand):
-            o = world.ids[j]
-            if world.collide(pid, off, o):
-                if blocker is not None:
-                    blocker.append(o)
-                return None
-    return dist
+    off = d * (np.arange(1, n + 1) * step)[:, None]
+    # на каком шаге чьи габариты пересекаются: сразу вся таблица (шаг × деталь), FCL только для них
+    m = np.all((ga.aabb[0] + off)[:, None] < hi, axis=2) & np.all(lo < (ga.aabb[1] + off)[:, None], axis=2)
+    if step <= FINE_MM and not m.any():
+        return None
+    # та же деталь среди таких же соседей (копия модуля) уже проверена: берём готовый ответ
+    near = {world.rel(pid, world.ids[j]): world.ids[j] for j in cand}
+    key = None
+    if None not in near and ga.pose is not None:
+        local = tuple(np.round(d @ ga.pose[:3, :3], 4) + 0.0)
+        key = (ga.shape, local, round(dist, 2), tuple(sorted(near)))
+        if key in world.memo.sweeps:
+            hit = world.memo.sweeps[key]
+            return near[hit] if hit is not None else None
+    found = None
+    for i, j in zip(*np.nonzero(m)):
+        o = world.ids[cand[j]]
+        if world.collide(pid, off[i], o):
+            found = o
+            break
+    if found is None and step > FINE_MM:
+        fine = d * np.arange(FINE_MM, dist + 1e-9, FINE_MM)[:, None]
+        m = np.all((ga.aabb[0] + fine)[:, None] < hi, axis=2) & np.all(lo < (ga.aabb[1] + fine)[:, None], axis=2)
+        for i, j in zip(*np.nonzero(m)):
+            o = world.ids[cand[j]]
+            if world.collide(pid, fine[i], o):
+                found = o
+                break
+    if key is not None:
+        world.memo.sweeps[key] = world.rel(pid, found) if found else None
+    return found
 
 
+BOLTED = "деталь держит крепёж, который стоит раньше неё"
 GROUP_REVIEW = "узел: собрать заранее, ставится целиком"
 
 
@@ -182,26 +256,45 @@ def free_group(world: CollisionWorld, remaining: list[str], dirs_for, up: np.nda
     """
     limit = max(2, len(remaining) // 2)  # больше половины оставшегося — это уже не узел, а основание
     best = None
-    cache: dict[tuple, bool] = {}  # рёбра графа общие для всех стартовых деталей
+    alive = np.zeros(len(world.ids), bool)
+    alive[[world.index[p] for p in remaining]] = True
+    edges = world.memo.edges  # ребро зависит только от пары деталей, поэтому живёт весь план и все его прогоны
+    rows: dict[tuple, list[str]] = {}
 
-    def blocked(x, y, d):
-        k = (x, y, tuple(np.round(d, 3)))
-        if k not in cache:
-            cache[k] = _blocked(world, x, y, d)
-        return cache[k]
+    def row(x, d, dk):
+        """Кто из оставшихся задет габаритом x на пути по d: только эти пары проверяет FCL."""
+        k = (x, dk)
+        if k not in rows:
+            g = world.geoms[x]
+            a_min = float(np.where(d > 0, g.aabb[0], g.aabb[1]) @ d)
+            dist = np.maximum(np.where(d > 0, world.hi, world.lo) @ d - a_min, 0.0) + 5.0
+            end = d[None] * dist[:, None]
+            lo, hi = g.aabb[0] + np.minimum(end, 0), g.aabb[1] + np.maximum(end, 0)
+            m = alive & np.all(lo < world.hi - 1e-6, axis=1) & np.all(world.lo < hi - 1e-6, axis=1)
+            m[world.index[x]] = False
+            rows[k] = [world.ids[j] for j in np.nonzero(m)[0]]
+        return rows[k]
+
+    def blocked(x, y, d, dk):
+        k = (x, y, dk)
+        if k not in edges:
+            edges[k] = _blocked(world, x, y, d)
+        return edges[k]
 
     for p in remaining:
         for d in dirs_for(p):
             if d @ up < -0.99:
                 continue  # вниз сквозь стол узлы не вынимаем
+            dk = tuple(np.round(d, 3))
+            cap = min(limit, best[0][0]) if best else limit  # группа больше найденной уже не нужна
             group, frontier = {p}, [p]
             while frontier and group is not None:
                 x = frontier.pop()
-                for y in remaining:
-                    if y not in group and blocked(x, y, d):
+                for y in row(x, d, dk):
+                    if y not in group and blocked(x, y, d, dk):
                         group.add(y)
                         frontier.append(y)
-                        if len(group) > limit:
+                        if len(group) > cap:
                             group = None
                             break
             if group is None or len(group) < 2:
@@ -258,17 +351,61 @@ def _shape_signature(g: PartGeom) -> tuple:
     return (len(g.faces), tuple(np.round(np.sort(g.extents), 1)), round(g.volume, 0))
 
 
+HOLD_TRIES = 8  # сколько лучших кандидатов проверить на равновесие, прежде чем выбрать наименее плохого
+
+
+def _cut_vertices(nodes: list[str], adj: dict[str, set[str]]) -> set[str]:
+    """Точки сочленения графа касаний (Тарьян): детали, без которых остальное распадается на куски."""
+    allowed = set(nodes)
+    num: dict[str, int] = {}
+    low: dict[str, int] = {}
+    cut: set[str] = set()
+    for r in nodes:
+        if r in num:
+            continue
+        num[r] = low[r] = len(num)
+        kids = 0
+        stack = [(r, None, iter(adj[r]))]
+        while stack:
+            x, parent, it = stack[-1]
+            for y in it:
+                if y not in allowed or y == parent:
+                    continue
+                if y in num:
+                    low[x] = min(low[x], num[y])
+                else:
+                    num[y] = low[y] = len(num)
+                    kids += x == r
+                    stack.append((y, x, iter(adj[y])))
+                    break
+            else:
+                stack.pop()
+                if parent is not None:
+                    low[parent] = min(low[parent], low[x])
+                    if parent != r and low[x] >= num[parent]:
+                        cut.add(parent)
+        if kids > 1:
+            cut.add(r)
+    return cut
+
+
 def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dict[str, list[np.ndarray]] | None = None,
-         tol: float = 0.15, up=np.array([0, 0, 1.0])) -> PlanResult:
-    world = CollisionWorld(geoms, tol)
+         tol: float = 0.15, up=np.array([0, 0, 1.0]), names: dict[str, str] | None = None,
+         memo: Memo | None = None) -> PlanResult:
+    world = CollisionWorld(geoms, tol, memo)
+    memo = world.memo
     remaining = [pid for pid in geoms]
     result = PlanResult(removals=[])
+    fast = {pid for pid in geoms if "fastener" in tags.get(pid, [])}
 
     # интерференции в исходной модели (запрессовка, ошибки CAD)
     for i, a in enumerate(world.ids):
         for j in world.overlapping(geoms[a].aabb, np.arange(i + 1, len(world.ids))):
             b = world.ids[j]
-            if world.collide(a, np.zeros(3), b):
+            k = world.rel(a, b) or (a, b)
+            if k not in memo.hit:
+                memo.hit[k] = world.collide(a, np.zeros(3), b)
+            if memo.hit[k]:
                 result.interferences.append((a, b))
     interfering = {x for pair in result.interferences for x in pair}
     world.ignore = {frozenset(p) for p in result.interferences}
@@ -279,22 +416,12 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
     # (в порядке сборки каждая деталь опирается на уже установленные)
     adj = contact_graph(world, gap=2 * tol + 0.5)
     result.contacts = adj
+    physics = Physics(geoms, tags, adj, result.interferences, names, points=memo.points)
 
-    def stays_connected(removed: set[str], rest: list[str]) -> bool:
-        nodes = [r for r in rest if r not in removed and "fastener" not in tags.get(r, [])]
-        if len(nodes) <= 1:
-            return True
-        seen, stack = {nodes[0]}, [nodes[0]]
-        allowed = set(nodes)
-        while stack:
-            x = stack.pop()
-            for y in adj[x]:
-                if y in allowed and y not in seen:
-                    seen.add(y)
-                    stack.append(y)
-        return len(seen) == len(nodes)
-
-    sym = {pid: symmetry_axis(geoms[pid]) for pid in geoms if "fastener" in tags.get(pid, [])}
+    for pid in fast:
+        if pid not in memo.sym:
+            memo.sym[pid] = symmetry_axis(geoms[pid])
+    sym = {pid: memo.sym[pid] for pid in geoms if pid in fast}
 
     dirs_cache: dict[str, list[np.ndarray]] = {}
 
@@ -317,110 +444,320 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                     ds.insert(len(ds) - 1, s)  # перед -Z: вниз (в стол) в последнюю очередь
         return ds
 
-    # Кэш «деталь упирается в X по направлению d»: пока X на месте, проверять заново незачем
-    # (детали только убираются, путь может лишь освободиться). Без кэша на 400 деталях
-    # одни и те же столкновения пересчитывались сотни раз.
-    blocked_by: dict[tuple[str, tuple], str] = {}
+    # Детали только убираются, поэтому путь может лишь освободиться. Отсюда два правила:
+    # свободное направление остаётся свободным, а занятое проверяем снова, только когда ушла деталь,
+    # в которую упёрлись. Столкновения каждой пары (деталь, направление) считаются считаные разы за весь план.
     remaining_set = set(remaining)
+    state: dict[tuple[str, tuple], str | None] = {}   # None = свободно, иначе кто мешает
+    waiting: dict[str, set[str]] = {}                 # кто ждёт ухода детали
+    dirty = set(remaining)
+    free: dict[str, np.ndarray] = {}
 
-    def try_remove(pid, d):
+    def is_free(pid, d) -> bool:
         key = (pid, tuple(np.round(d, 6)))
-        b = blocked_by.get(key)
-        if b is not None and b in remaining_set:
-            return None
+        if key in state and (state[key] is None or state[key] in remaining_set):
+            if state[key] is not None:
+                waiting.setdefault(state[key], set()).add(pid)
+            return state[key] is None
         hit: list[str] = []
-        dist = removable(world, pid, remaining, d, blocker=hit)
-        if dist is None and hit:
-            blocked_by[key] = hit[0]
-        return dist
+        ok = removable(world, pid, remaining, d, blocker=hit) is not None
+        state[key] = None if ok else hit[0]
+        if not ok:
+            waiting.setdefault(hit[0], set()).add(pid)
+        return ok
 
+    def take(pids):
+        for p in pids:
+            remaining.remove(p)
+            remaining_set.discard(p)
+            free.pop(p, None)
+            dirty.discard(p)
+        for p in pids:
+            dirty.update(q for q in waiting.pop(p, ()) if q in remaining_set)
+
+    # корпус, внутри которого ещё есть детали: снимаем позже, ставим раньше содержимого
+    vol = np.array([geoms[p].volume for p in world.ids])
+    solid = np.array([p not in fast for p in world.ids], bool)
+    inside = np.zeros((len(world.ids), len(world.ids)), bool)
+    for i in range(len(world.ids)):
+        inside[i] = solid & (vol < vol[i]) & np.all(world.lo >= world.lo[i] - 0.5, axis=1) \
+            & np.all(world.hi <= world.hi[i] + 0.5, axis=1)
+        inside[i, i] = False
+    alive = np.ones(len(world.ids), bool)
+
+    def local(pid, d):
+        axes = (local_dirs or {}).get(pid)
+        if not axes:
+            return np.round(d, 2)
+        return np.round(np.array([a / (np.linalg.norm(a) + 1e-12) @ d for a in axes]), 2)
+
+    def alike(best, pool) -> list[str]:
+        """Одинаковые детали в один шаг, если снимаются в одну сторону (в мире или в своей системе координат).
+        Зеркальные детали: противоположные направления в мире, одинаковые в своей системе."""
+        d_best = np.round(pool[best], 2)
+        out = [best]
+        for pid, d in pool.items():
+            if pid == best or sig[pid] != sig[best]:
+                continue
+            r = np.round(d, 2)
+            if np.allclose(r, d_best) or (np.allclose(r, -d_best) and np.allclose(local(pid, d), local(best, pool[best]))):
+                out.append(pid)
+        return sorted(out)
+
+    def falls(gone) -> int:
+        """Сколько деталей упадёт, если снять gone (сверх тех, что не держатся и в готовом изделии)."""
+        rest = physics.with_fasteners(remaining_set - set(gone))
+        return len(physics.unsupported(rest) - physics.loose)
+
+    def bolted(pids) -> bool:
+        """Держит ли pids ещё не снятый крепёж. Резьбы в сетках нет, поэтому геометрия разрешила бы стянуть
+        деталь с винта, а на деле винт сначала надо выкрутить."""
+        gone = set(pids)
+        for f in set().union(*[adj[p] for p in gone]) & fast & remaining_set - gone:
+            if any(o in remaining_set and o not in fast and o not in gone for o in adj[f]):
+                return True
+        return False
+
+    last: set[str] = set()  # соседи только что снятой детали: сборщику удобнее продолжать рядом
     while remaining:
-        free: dict[str, tuple[np.ndarray, float]] = {}
-        for pid in remaining:
+        for pid in list(dirty):
             for d in dirs_for(pid):
                 if len(remaining) > 1 and d @ up < -0.99 and pid not in sym:
                     # вниз сквозь стол можно только крепежу (гайки снизу) или если больше никак
                     continue
-                dist = try_remove(pid, d)
-                if dist is not None:
-                    free[pid] = (d, dist)
+                if is_free(pid, d):
+                    free[pid] = d
                     break
-        if not free:
+        dirty.clear()
+        pool = free
+        if not pool:
             # пробуем «вниз», потом сдаёмся и помечаем на ручную проверку
-            for pid in remaining:
-                dist = try_remove(pid, -up)
-                if dist is not None:
-                    free[pid] = (-up, dist)
-        if not free:
+            pool = {pid: -up for pid in remaining if is_free(pid, -up)}
+        if not pool or not any(p in fast or not bolted([p]) for p in pool):
             # по одной не выходит никто: ищем узел, который выходит целиком (граф блокировки)
             grp = free_group(world, remaining, dirs_for, up)
+            if grp is not None and pool and bolted(grp[0]):
+                grp = None
+        else:
+            grp = None
+        if grp is not None or not pool:
             if grp is not None:
                 members, d, dists = grp
                 rev = "интерференция в CAD" if any(p in interfering for p in members) else GROUP_REVIEW
                 result.removals.append(Removal(members, d, dists, review=rev))
                 result.removals[-1].per_part_dir = {p: d for p in members}  # type: ignore[attr-defined]
                 result.removals[-1].group = True  # type: ignore[attr-defined]
-                for p in members:
-                    remaining.remove(p)
-                    remaining_set.discard(p)  # иначе кэш blocked_by считает ушедший узел препятствием
-                continue
-            top = max(remaining, key=lambda p: geoms[p].aabb[1] @ up)
-            reason = "интерференция в CAD" if top in interfering else "не вынимается по прямой"
-            result.removals.append(Removal([top], None, {top: 0.0}, review=reason))
-            remaining.remove(top)
-            remaining_set.discard(top)
+            else:
+                top = max(remaining, key=lambda p: geoms[p].aabb[1] @ up)
+                members = [top]
+                reason = "интерференция в CAD" if top in interfering else "не вынимается по прямой"
+                result.removals.append(Removal([top], None, {top: 0.0}, review=reason))
+            alive[[world.index[p] for p in members]] = False
+            take(members)
             continue
 
-        def encloses(pid):
-            # корпус, внутри которого ещё есть детали: снимаем позже, ставим раньше содержимого
-            box = geoms[pid].aabb
-            for o in remaining:
-                if o == pid or "fastener" in tags.get(o, []) or geoms[o].volume >= geoms[pid].volume:
-                    continue
-                ob = geoms[o].aabb
-                if np.all(ob[0] >= box[0] - 0.5) and np.all(ob[1] <= box[1] + 0.5):
-                    return True
-            return False
+        nodes = [r for r in remaining if r not in fast]
+        cut = _cut_vertices(nodes, adj)
+        full = (inside & alive[None]).any(1)
 
         def score(pid):
             g = geoms[pid]
-            fast = "fastener" in tags.get(pid, [])
             e = np.sort(g.extents)
-            elongated = e[2] >= 1.8 * e[1]
-            # сначала гайки/шайбы, потом болты (резьбу планировщик не видит), потом детали
-            return (0 if fast else 1, (1 if elongated else 0) if fast else 0,
-                    0 if stays_connected({pid}, remaining) else 1,
-                    1 if encloses(pid) else 0,
-                    -round(float(g.aabb[1] @ up), 1), g.volume)
+            if pid in fast:
+                # сначала гайки/шайбы, потом болты (резьбу планировщик не видит), потом детали
+                connected = True
+                kind = (0, 1 if e[2] >= 1.8 * e[1] else 0)
+            else:
+                connected = pid not in cut
+                kind = (1, 0)
+            return (*kind, 1 if pid not in fast and bolted([pid]) else 0, 0 if connected else 1, 1 if full[world.index[pid]] else 0,
+                    -round(float(g.aabb[1] @ up), 1), 0 if pid in last else 1, g.volume)
 
-        best = min(free, key=score)
-        d_best = free[best][0]
-        def local(pid, d):
-            axes = (local_dirs or {}).get(pid)
-            if not axes:
-                return np.round(d, 2)
-            return np.round(np.array([a / (np.linalg.norm(a) + 1e-12) @ d for a in axes]), 2)
-
-        group = [best]
-        for pid, (d, dist) in free.items():
-            if pid == best or sig[pid] != sig[best]:
-                continue
-            # одинаковые детали в один шаг, если снимаются в одну сторону (в мире или в своей системе координат)
-            # (зеркальные детали: противоположные направления в мире, одинаковые в своей системе)
-            same_dir = np.allclose(np.round(d, 2), np.round(d_best, 2)) or (
-                np.allclose(np.round(d, 2), -np.round(d_best, 2)) and np.allclose(local(pid, d), local(best, d_best)))
-            if same_dir:
-                group.append(pid)
-        group.sort()
-        dists = {pid: free[pid][1] for pid in group}
-        rev = None
-        if any(p in interfering for p in group):
-            rev = "интерференция в CAD"
-        result.removals.append(Removal(group, d_best if len({tuple(np.round(free[p][0], 3)) for p in group}) == 1 else None,
-                                       dists, review=rev))
-        # направления каждой детали сохраняем отдельно
-        result.removals[-1].per_part_dir = {p: free[p][0] for p in group}  # type: ignore[attr-defined]
+        order = sorted(pool, key=score)
+        group = alike(order[0], pool)
+        if order[0] not in fast and len(nodes) > 1:
+            # равновесие: первая по правилам деталь, без которой остальное стоит само
+            best = None
+            tried: set[str] = set()
+            for pid in order:
+                if pid in tried:
+                    continue
+                if tried and (best[0] == 0 or len(tried) >= HOLD_TRIES or bolted([pid]) and not bolted([order[0]])):
+                    break  # прикрученную деталь ради равновесия вперёд не пускаем
+                cand = alike(pid, pool)
+                tried.add(pid)
+                n = falls(cand)
+                if best is None or n < best[0]:
+                    best = (n, cand)
+            group = best[1]
+        dirs = {p: pool[p] for p in group}
+        dists = {}
         for p in group:
-            remaining.remove(p)
-            remaining_set.discard(p)
+            rest = np.array([world.index[o] for o in remaining if o != p], dtype=np.int64)
+            dists[p] = _corridor(world, p, rest, dirs[p], 5.0) if len(rest) else 5.0
+        rev = "интерференция в CAD" if any(p in interfering for p in group) else \
+            BOLTED if group[0] not in fast and bolted(group) else None
+        same = len({tuple(np.round(d, 3)) for d in dirs.values()}) == 1
+        result.removals.append(Removal(group, dirs[group[0]] if same else None, dists, review=rev))
+        # направления каждой детали сохраняем отдельно
+        result.removals[-1].per_part_dir = dirs  # type: ignore[attr-defined]
+        last = set().union(*[adj[p] for p in group])
+        alive[[world.index[p] for p in group]] = False
+        take(group)
+    result.removals = place_fasteners(world, result, fast, sig, dirs_for, interfering)
     return result
+
+
+def place_fasteners(world: CollisionWorld, pr: PlanResult, fast: set[str], sig: dict, dirs_for, interfering: set[str]
+                    ) -> list[Removal]:
+    """Крепёж ставится сразу после последней детали, которую он держит, — если путь к нему ещё открыт.
+
+    Разборка снимает весь доступный крепёж первым, а запертый — когда до него дойдёт очередь. Обратный
+    порядок поэтому ставит болты то в самом конце, то раньше детали, которую они держат. Здесь каждому
+    болту ищется самое раннее место, где: стоят все его детали, он сам проходит и не мешает следующим.
+    """
+    asm = list(reversed(pr.removals))
+    slot_of = {p: i for i, r in enumerate(asm) for p in r.part_ids}
+    is_main = [getattr(r, "group", False) or not all(p in fast for p in r.part_ids) for r in asm]
+    movable = {p for i, r in enumerate(asm) if not is_main[i] and r.review != "не вынимается по прямой" for p in r.part_ids}
+    installed_main = lambda i: [p for k in range(i + 1) if is_main[k] for p in asm[k].part_ids]  # noqa: E731
+    dirs: dict[str, np.ndarray] = {}
+    dists: dict[str, float] = {}
+    slot = dict(slot_of)
+
+    def hits(p: str, d: np.ndarray, dist: float, others) -> bool:
+        """Заденет ли p на своём пути кого-то из others."""
+        idx = np.array([world.index[o] for o in others if o != p and frozenset((p, o)) not in world.ignore], dtype=np.int64)
+        a = world.geoms[p].aabb
+        end = d * dist
+        idx = world.overlapping(np.array([a[0] + np.minimum(end, 0), a[1] + np.maximum(end, 0)]), idx, 1e-6)
+        return len(idx) > 0 and sweep(world, p, idx, d, dist) is not None
+
+    # заметаемые габариты всех деталей по порядку сборки: отсев сразу по всем следующим шагам
+    paths = [(k, p, d, max(asm[k].distances[p], 5.0)) for k in range(len(asm)) for p in asm[k].part_ids
+             if (d := getattr(asm[k], "per_part_dir", {}).get(p)) is not None]
+    at = np.array([k for k, *_ in paths], dtype=np.int64)
+    ends = np.array([d * x for _, _, d, x in paths], float).reshape(-1, 3)
+    pi = np.array([world.index[p] for _, p, *_ in paths], dtype=np.int64)
+    path_lo, path_hi = world.lo[pi] + np.minimum(ends, 0), world.hi[pi] + np.maximum(ends, 0)
+
+    def blocks_later(f: str, i: int) -> int | None:
+        """Последний шаг после i, деталь которого не проходит мимо f (None: никому не мешает)."""
+        a = world.geoms[f].aabb
+        near = (at > i) & np.all(path_lo < a[1] - 1e-6, axis=1) & np.all(a[0] < path_hi - 1e-6, axis=1)
+        for q in np.nonzero(near)[0][::-1]:
+            k, p, d, x = paths[q]
+            if p == f or p in dirs or (long(f) and p in movable and not long(p) and p not in strict):
+                continue  # гайке путь подберётся заново, когда болт уже стоит
+            if hits(p, d, x, [f]):
+                return k
+        return None
+
+    def long(f: str) -> bool:
+        e = np.sort(world.geoms[f].extents)
+        return bool(e[2] >= 1.8 * e[1])
+
+    order = sorted(movable, key=lambda p: (not long(p), slot_of[p], p))  # болты, затем гайки и шайбы
+    def place():
+        dirs.clear()
+        dists.clear()
+        slot.update(slot_of)
+        for f in order:
+            need = [slot_of[o] for o in pr.contacts.get(f, ()) if o not in movable]
+            if need and not long(f):  # гайку накручивают на болт, который уже стоит
+                need += [slot[o] for o in pr.contacts.get(f, ()) if o in movable and long(o)]
+            if not need:
+                continue
+            first = max(need)
+            for i in range(first, len(asm)):
+                there = installed_main(i) + [o for o in order if o != f and slot[o] <= i]
+                hit = next(((d, x) for d in dirs_for(f) if (x := removable(world, f, there + [f], d)) is not None), None)
+                if hit is None:
+                    break  # дальше деталей только больше: путь уже не откроется
+                k = blocks_later(f, i)
+                if k is None:
+                    slot[f], dirs[f], dists[f] = i, hit[0], hit[1]
+                    break
+            # места нет: остаётся там, где его нашла разборка (этот путь уже проверен)
+
+    strict: set[str] = set()  # гайки, которым болт закрыл путь: их место из разборки важнее
+    while True:
+        place()
+        stuck = set()
+        for n in movable - set(dirs) - strict:
+            i = slot_of[n]
+            before = [o for o in dirs if slot[o] <= i]
+            d = getattr(asm[i], "per_part_dir", {}).get(n)
+            if not long(n) and d is not None and hits(n, d, max(asm[i].distances[n], 5.0), before):
+                stuck.add(n)
+        if not stuck:
+            break
+        strict |= stuck
+
+    # Запертый крепёж: винт, головку которого закроет деталь, ставящаяся позже. Сам по себе он стоять
+    # не может (ни одной его детали ещё нет), поэтому его вставляют в эту деталь заранее и ставят вместе.
+    preload: dict[int, list[str]] = {}
+    for f in order:
+        if f in dirs:
+            continue
+        touch = pr.contacts.get(f, set())
+        if any(slot[o] < slot[f] for o in touch):
+            continue
+        for k in range(slot[f] + 1, len(asm)):
+            carrier = next((p for p in asm[k].part_ids if p in touch), None) if is_main[k] else None
+            if carrier is None:
+                continue
+            d = getattr(asm[k], "per_part_dir", {}).get(carrier)
+            there = [o for o in slot if slot[o] < k and o != f and o not in preload.get(k, [])]
+            if d is not None and not hits(f, d, max(asm[k].distances[carrier], 5.0), there):
+                dirs[f], dists[f], slot[f] = d, asm[k].distances[carrier], k
+                preload.setdefault(k, []).append(f)
+            break
+
+    out: list[Removal] = []
+    for i, r in enumerate(asm):
+        if is_main[i]:
+            out.append(r)
+        else:
+            keep = [p for p in r.part_ids if p not in dirs]
+            if keep:
+                nr = Removal(keep, r.direction, {p: r.distances[p] for p in keep}, review=r.review)
+                nr.per_part_dir = {p: d for p, d in getattr(r, "per_part_dir", {}).items() if p in keep}  # type: ignore[attr-defined]
+                out.append(nr)
+        here: dict[tuple, list[str]] = {}
+        for f in order:
+            if f in dirs and slot[f] == i:
+                here.setdefault((f not in preload.get(i, []), not long(f), sig[f]), []).append(f)
+        # вставленные заранее, болты, потом гайки и шайбы; внутри — порядок разборки
+        for s in sorted(here, key=lambda s: (s[0], s[1], min(slot_of[f] for f in here[s]))):
+            ps = sorted(here[s])
+            nr = Removal(ps, dirs[ps[0]] if len({tuple(np.round(dirs[p], 3)) for p in ps}) == 1 else None,
+                         {p: dists[p] for p in ps}, review="интерференция в CAD" if interfering & set(ps) else None)
+            nr.per_part_dir = {p: dirs[p] for p in ps}  # type: ignore[attr-defined]
+            nr.preload = not s[0]  # type: ignore[attr-defined]
+            out.append(nr)
+    show_length(out, hits)
+    return list(reversed(out))
+
+
+MIN_SHOW_MM = 40.0  # чтобы анимация установки была заметна на очках
+
+
+def show_length(asm: list[Removal], hits) -> None:
+    """Удлинить короткие пути до MIN_SHOW_MM, но только пока деталь не заденет соседей: путь видит сборщик."""
+    installed: list[str] = []
+    for r in asm:
+        mates = set(r.part_ids)
+        if getattr(r, "preload", False):  # вставлен в деталь заранее: едет вместе с ней, ровно столько же
+            for p in r.part_ids:
+                r.distances[p] = carrier.distances[next(iter(carrier.per_part_dir))]
+            installed += mates
+            continue
+        carrier = r
+        for p, d in getattr(r, "per_part_dir", {}).items():
+            x = r.distances[p]
+            for want in (MIN_SHOW_MM, 0.75 * MIN_SHOW_MM, 0.5 * MIN_SHOW_MM):
+                if x < want and not hits(p, d, want, installed):
+                    r.distances[p] = want
+                    break
+        installed += mates

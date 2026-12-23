@@ -9,7 +9,7 @@ from .geometry import Z_UP_TO_Y_UP
 from .planner import PlanResult
 
 R_GLTF = Z_UP_TO_Y_UP[:3, :3]
-MIN_INSERT_MM = 40.0  # чтобы анимация установки была заметна на очках
+PRELOAD_CHECK = "Крепёж вставить в деталь до установки: потом к нему не подобраться"
 
 
 def base_name(name: str) -> str:
@@ -28,7 +28,7 @@ def part_list(pids: list[str], names: dict[str, str]) -> list[str]:
 
 def insert_path(direction_mm_world: np.ndarray, dist_mm: float) -> list[list[float]]:
     """Путь установки в координатах glTF (метры, Y вверх) как смещения от итоговой позиции."""
-    v = R_GLTF @ (np.asarray(direction_mm_world) * max(dist_mm, MIN_INSERT_MM)) * 0.001
+    v = R_GLTF @ (np.asarray(direction_mm_world) * dist_mm) * 0.001
     return [[round(float(x), 5) for x in v], [0.0, 0.0, 0.0]]
 
 
@@ -46,10 +46,12 @@ def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[st
             target = None
             touching = set().union(*[plan.contacts.get(p, set()) for p in g.part_ids])
             for st in reversed(steps):
-                in_step = set(st["parts"]).union(*[set(f["partIds"]) for f in st["fasteners"]])
-                if in_step & touching:
+                if all("fastener" in tags.get(p, []) for p in st["parts"]):
+                    continue  # отдельный шаг крепежа (гайки): смотрим дальше, на деталь, к которой он относится
+                # планировщик ставит крепёж сразу за его деталью; более ранний шаг означал бы закрытый путь
+                if set(st["parts"]) & touching:
                     target = st
-                    break
+                break
             fname = base_name(names[g.part_ids[0]])
             if target is not None and any(f["name"] != fname for f in target["fasteners"]):
                 # второй вид крепежа (болты, потом гайки) отдельным шагом: на очках не больше одного действия
@@ -70,6 +72,8 @@ def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[st
                     "torqueNm": None,
                     "partPaths": paths,
                 })
+                if getattr(g, "preload", False):
+                    target["checks"].append(PRELOAD_CHECK)
                 continue
         steps.append({
             "parts": list(g.part_ids),
