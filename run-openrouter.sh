@@ -101,8 +101,8 @@ PORT="$(free_port "${PORT:-8040}")"
 
 export OPENROUTER_API_KEY="$KEY"
 export STARK_LLM_PROVIDER=openrouter
-# модель: STARK_LLM_MODEL, иначе anthropic/claude-opus-5.5 (по умолчанию в hints.py)
+# модель: STARK_LLM_MODEL, иначе anthropic/claude-opus-5.6 (по умолчанию в hints.py)
 
-echo "LLM: OpenRouter, модель ${STARK_LLM_MODEL:-anthropic/claude-opus-5.5}"
+echo "LLM: OpenRouter, модель ${STARK_LLM_MODEL:-anthropic/claude-opus-5.6}"
 cd "$STUDIO"
 exec "$VENV/bin/stark-studio" serve --port "$PORT"

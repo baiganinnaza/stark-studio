@@ -55,7 +55,7 @@ Secrets: real keys live only in the git-ignored `.env` at the repo root (templat
 Env: `STARK_WORKSPACE` (projects dir, default `~/.stark-studio/projects`), `ANTHROPIC_API_KEY`
 or `OPENROUTER_API_KEY` (LLM hints; templates are used without a key), `STARK_LLM_PROVIDER`
 (`anthropic` | `openrouter`, default: by which key is set, Anthropic first), `STARK_LLM_MODEL`
-(default `claude-opus-5-5` / `anthropic/claude-opus-5.5` on OpenRouter). OpenRouter is called via
+(default `claude-opus-5-6` / `anthropic/claude-opus-5.6` on OpenRouter). OpenRouter is called via
 stdlib `urllib` (OpenAI-compatible chat completions), no extra dependency.
 
 There is no linter/formatter config; match the surrounding style.
@@ -67,8 +67,9 @@ cad_import.read_step      STEP -> CadAssembly (XCAF tree, names, colors, transfo
 geometry.normalize        -> Z up, mm, XY centered, sitting on z=0 (--up Y rotates first)
 geometry.part_geoms       world-space meshes per part for collision
 classify.classify         tags: "fastener" by name regex (ru/en/DIN/ISO/M6) or small elongated shape; shafts/rods never fasteners
-planner.plan              assembly-by-disassembly with FCL collisions -> PlanResult.removals
+planner.plan              assembly-by-disassembly: FCL collisions + physics.py equilibrium -> PlanResult.removals
 steps.build_steps         reverse removals -> steps.json steps; fasteners attach to the part they hold
+instruct.annotate         tool, checks (hold / from below / turn / loose), key access -> review
 geometry.simplify_shapes  decimate to TRI_BUDGET (200k), fasteners harder
 package.build_glb         one glTF node per part, node name = partId
 hints.generate_hints      <=80-char hints ru/kk/en; LLM (Anthropic or OpenRouter) or templates
@@ -80,6 +81,10 @@ written atomically via a `.tmp` file. `replan` discards the engineer's step edit
 
 ### Planner rules (planner.py), the core and most-tuned logic
 
+Overview, limits and measurements: `studio/docs/planner-1.0.md`. After any planner change run
+`tools/verify_plan.py` (replays the finished steps independently: blocked / floating / early) and
+`tools/eval_plans.py --diff` on real STEPs, not only pytest.
+
 - Loop: find parts removable in a straight line without collision, pick by rules, remove, repeat.
   Directions: fastener symmetry axis first, then ±X/±Y/+Z, the part's own local axes, and **−Z last**
   (down through the table is allowed only for fasteners, e.g. nuts, or as a fallback).
@@ -87,10 +92,15 @@ written atomically via a `.tmp` file. `replan` discards the engineer's step edit
   keeps the rest connected in the contact graph (nothing "floats"), enclosing parts (housings)
   after their contents, then top-most and small parts.
 - Pairs that already overlap in the CAD model are recorded as `interferences`, ignored for collision,
-  and the step gets `review` set. Parts that can't come out in a straight line are force-removed
-  with `review: "не вынимается по прямой"`.
+  and the step gets `review` set. When nothing leaves in a straight line: one-turn path (`bent_path`), then
+  down, then a whole unit (`free_group`), and only then a forced removal with `review: "не вынимается по прямой"`.
+- A part tied by a still-installed screw is demoted (`bolted`): threads aren't modeled, geometry would allow it.
+- `physics.Physics.unsupported(parts)` = parts that fall if not held (LP over contact forces). `loose` parts fall
+  even in the finished product: a note about the CAD model, never a reason to reorder.
+- `place_fasteners` runs last: fastener right after the last part it holds, nut after its bolt, hidden screw preloaded.
+- `per_part_dir` is the first leg of the extraction; `per_part_path` (two waypoints) exists only for one-turn paths.
 - Collision tolerance `tol=0.15` mm (meshes are shrunk); sample parts have 0.2 mm hole clearance.
-- Scaling: plan time grows ~N^1.9 on assemblies of distinct parts (408 parts ≈ 51 s, FCL dominates). Measurements, bottlenecks and
+- Scaling: 408 distinct parts ≈ 10 s (was 51 s), FCL dominates. Older measurements, bottlenecks and
   ranked speed-up options: `studio/docs/planner-performance.md`; benchmark: `studio/tools/bench_planner.py`.
 
 ## Coordinate systems (easy to get wrong)
@@ -99,7 +109,8 @@ written atomically via a `.tmp` file. `replan` discards the engineer's step edit
 - `.stark` / glTF: **meters, Y up**. Conversion is `geometry.Z_UP_TO_Y_UP` (x, y, z) -> (x, z, −y),
   plus ×0.001 (`package.TO_GLTF`, `steps.R_GLTF`).
 - Insert paths are offsets from the final position in glTF scene coordinates; the last point is
-  always `[0, 0, 0]`; minimum length `MIN_INSERT_MM = 40` so the animation is visible.
+  always `[0, 0, 0]`; paths may have a turn (3+ points). Short ones are stretched to `planner.MIN_SHOW_MM = 40`
+  only while the part hits nothing, so the animation is visible.
 
 ## The .stark format is a contract
 

@@ -187,11 +187,13 @@ def removable(world: CollisionWorld, pid: str, remaining: list[str], d: np.ndarr
 FINE_MM = 1.0  # шаг окончательной проверки пути
 
 
-def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist: float) -> str | None:
+def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist: float,
+          start: np.ndarray | None = None) -> str | None:
     """Провести деталь по d на dist мм мимо деталей cand (индексы). Возвращает первую, в которую упёрлись.
 
     Крупный шаг быстро находит почти все столкновения; если он ничего не нашёл, путь проходится ещё раз
     мелким шагом, чтобы тонкая стенка не проскочила между двумя положениями.
+    start: откуда начинать (смещение от собранного положения) — для второго отрезка пути с поворотом.
     """
     ga = world.geoms[pid]
     lo, hi = world.lo[cand], world.hi[cand]
@@ -200,7 +202,8 @@ def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist
     n = int(np.ceil(dist / step))
     if n > 600:
         n, step = 600, dist / 600
-    off = d * (np.arange(1, n + 1) * step)[:, None]
+    at = np.zeros(3) if start is None else start
+    off = at + d * (np.arange(1, n + 1) * step)[:, None]
     # на каком шаге чьи габариты пересекаются: сразу вся таблица (шаг × деталь), FCL только для них
     m = np.all((ga.aabb[0] + off)[:, None] < hi, axis=2) & np.all(lo < (ga.aabb[1] + off)[:, None], axis=2)
     if step <= FINE_MM and not m.any():
@@ -210,7 +213,7 @@ def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist
     key = None
     if None not in near and ga.pose is not None:
         local = tuple(np.round(d @ ga.pose[:3, :3], 4) + 0.0)
-        key = (ga.shape, local, round(dist, 2), tuple(sorted(near)))
+        key = (ga.shape, local, round(dist, 2), tuple(np.round(at @ ga.pose[:3, :3], 3) + 0.0), tuple(sorted(near)))
         if key in world.memo.sweeps:
             hit = world.memo.sweeps[key]
             return near[hit] if hit is not None else None
@@ -221,7 +224,7 @@ def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist
             found = o
             break
     if found is None and step > FINE_MM:
-        fine = d * np.arange(FINE_MM, dist + 1e-9, FINE_MM)[:, None]
+        fine = at + d * np.arange(FINE_MM, dist + 1e-9, FINE_MM)[:, None]
         m = np.all((ga.aabb[0] + fine)[:, None] < hi, axis=2) & np.all(lo < (ga.aabb[1] + fine)[:, None], axis=2)
         for i, j in zip(*np.nonzero(m)):
             o = world.ids[cand[j]]
@@ -233,6 +236,57 @@ def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist
     return found
 
 
+def bent_path(world: CollisionWorld, pid: str, remaining: list[str], dirs: list[np.ndarray], up: np.ndarray,
+              hits: set[str]) -> list[np.ndarray] | None:
+    """Путь из двух отрезков: «приподнять и вывести вбок», когда по прямой деталь не выходит.
+
+    Возвращает смещения от собранного положения [поворот, конец] или None. В hits попадают все, в кого
+    упёрлись: пока ни одна из этих деталей не ушла, искать заново бесполезно.
+    """
+    g = world.geoms[pid]
+    rest = np.array([world.index[o] for o in remaining if o != pid and frozenset((pid, o)) not in world.ignore], dtype=np.int64)
+    pad = np.array([[-NEAR_PAD] * 3, [NEAR_PAD] * 3])
+    around = world.overlapping(g.aabb + pad, rest)
+
+    def leg(start, d, dist):
+        a = g.aabb + start
+        end = d * dist
+        cand = world.overlapping(np.array([a[0] + np.minimum(end, 0), a[1] + np.maximum(end, 0)]), rest, 1e-6)
+        hit = sweep(world, pid, cand, d, dist, start) if len(cand) else None
+        if hit is not None:
+            hits.add(hit)
+        return hit is None
+
+    for d1 in dirs:
+        if d1 @ up < -0.99:
+            continue
+        # на сколько можно сдвинуть по d1: удвоение, затем деление пополам
+        free, bad = 0.0, None
+        x = BEND_MM
+        reach = float(np.abs(d1) @ g.extents) + 2 * BEND_MM
+        while bad is None and free < reach:
+            if leg(np.zeros(3), d1, x):
+                free, x = x, 2 * x
+            else:
+                bad = x
+        while bad is not None and free and bad - free > BEND_MM / 2:
+            x = (free + bad) / 2
+            free, bad = (x, bad) if leg(np.zeros(3), d1, x) else (free, x)
+        if not free:
+            continue
+        for t in np.unique(np.round(np.linspace(min(BEND_MM, free), free, 6), 2)):  # сначала самый короткий подъём
+            start = d1 * t
+            near = np.union1d(around, world.overlapping(g.aabb + start + pad, rest))
+            for d2 in dirs:
+                if abs(d1 @ d2) > 0.5 or d2 @ up < -0.99:
+                    continue
+                dist = _escape_distance(g, world.lo[near], world.hi[near], d2, 5.0) - min(float(start @ d2), 0.0)
+                if leg(start, d2, dist):
+                    return [start, start + d2 * dist]
+    return None
+
+
+BEND_MM = 2.0  # с такого сдвига начинаем искать, где повернуть
 BOLTED = "деталь держит крепёж, который стоит раньше неё"
 GROUP_REVIEW = "узел: собрать заранее, ставится целиком"
 
@@ -509,6 +563,24 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
         rest = physics.with_fasteners(remaining_set - set(gone))
         return len(physics.unsupported(rest) - physics.loose)
 
+    no_bend: dict[str, set[str]] = {}       # где поворот уже искали: в кого упирались
+    bends: dict[str, list[np.ndarray]] = {}  # найденные пути с поворотом
+
+    def bent(pids) -> dict[str, np.ndarray]:
+        """Детали, которые выходят с одним поворотом: {деталь: направление первого отрезка}."""
+        out = {}
+        for p in pids:
+            if p not in bends:
+                if p in no_bend and no_bend[p] <= remaining_set:
+                    continue
+                no_bend[p] = set()
+                way = bent_path(world, p, remaining, dirs_for(p), up, no_bend[p])
+                if way is None:
+                    continue
+                bends[p] = way
+            out[p] = bends[p][0] / np.linalg.norm(bends[p][0])
+        return out
+
     def bolted(pids) -> bool:
         """Держит ли pids ещё не снятый крепёж. Резьбы в сетках нет, поэтому геометрия разрешила бы стянуть
         деталь с винта, а на деле винт сначала надо выкрутить."""
@@ -530,6 +602,12 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                     break
         dirty.clear()
         pool = free
+        turned = False
+        if not any(p in fast or not bolted([p]) for p in pool):
+            # по прямой никто не выходит (или выходит только то, что ещё прикручено): пробуем с поворотом
+            ways = bent([p for p in remaining if p in fast or not bolted([p])])
+            if ways:
+                pool, turned = ways, True
         if not pool:
             # пробуем «вниз», потом сдаёмся и помечаем на ручную проверку
             pool = {pid: -up for pid in remaining if is_free(pid, -up)}
@@ -574,7 +652,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                     -round(float(g.aabb[1] @ up), 1), 0 if pid in last else 1, g.volume)
 
         order = sorted(pool, key=score)
-        group = alike(order[0], pool)
+        group = alike(order[0], pool) if not turned else [order[0]]
         if order[0] not in fast and len(nodes) > 1:
             # равновесие: первая по правилам деталь, без которой остальное стоит само
             best = None
@@ -584,7 +662,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                     continue
                 if tried and (best[0] == 0 or len(tried) >= HOLD_TRIES or bolted([pid]) and not bolted([order[0]])):
                     break  # прикрученную деталь ради равновесия вперёд не пускаем
-                cand = alike(pid, pool)
+                cand = alike(pid, pool) if not turned else [pid]
                 tried.add(pid)
                 n = falls(cand)
                 if best is None or n < best[0]:
@@ -594,13 +672,18 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
         dists = {}
         for p in group:
             rest = np.array([world.index[o] for o in remaining if o != p], dtype=np.int64)
-            dists[p] = _corridor(world, p, rest, dirs[p], 5.0) if len(rest) else 5.0
+            if turned:
+                dists[p] = float(np.linalg.norm(bends[p][0]))
+            else:
+                dists[p] = _corridor(world, p, rest, dirs[p], 5.0) if len(rest) else 5.0
         rev = "интерференция в CAD" if any(p in interfering for p in group) else \
             BOLTED if group[0] not in fast and bolted(group) else None
         same = len({tuple(np.round(d, 3)) for d in dirs.values()}) == 1
         result.removals.append(Removal(group, dirs[group[0]] if same else None, dists, review=rev))
         # направления каждой детали сохраняем отдельно
         result.removals[-1].per_part_dir = dirs  # type: ignore[attr-defined]
+        if turned:
+            result.removals[-1].per_part_path = {p: bends[p] for p in group}  # type: ignore[attr-defined]
         last = set().union(*[adj[p] for p in group])
         alive[[world.index[p] for p in group]] = False
         take(group)
@@ -625,31 +708,41 @@ def place_fasteners(world: CollisionWorld, pr: PlanResult, fast: set[str], sig: 
     dists: dict[str, float] = {}
     slot = dict(slot_of)
 
-    def hits(p: str, d: np.ndarray, dist: float, others) -> bool:
+    def hits(p: str, d: np.ndarray, dist: float, others, start=None) -> bool:
         """Заденет ли p на своём пути кого-то из others."""
         idx = np.array([world.index[o] for o in others if o != p and frozenset((p, o)) not in world.ignore], dtype=np.int64)
-        a = world.geoms[p].aabb
+        a = world.geoms[p].aabb + (0 if start is None else start)
         end = d * dist
         idx = world.overlapping(np.array([a[0] + np.minimum(end, 0), a[1] + np.maximum(end, 0)]), idx, 1e-6)
-        return len(idx) > 0 and sweep(world, p, idx, d, dist) is not None
+        return len(idx) > 0 and sweep(world, p, idx, d, dist, start) is not None
 
     # заметаемые габариты всех деталей по порядку сборки: отсев сразу по всем следующим шагам
-    paths = [(k, p, d, max(asm[k].distances[p], 5.0)) for k in range(len(asm)) for p in asm[k].part_ids
-             if (d := getattr(asm[k], "per_part_dir", {}).get(p)) is not None]
+    paths = []
+    for k, r in enumerate(asm):
+        for p in r.part_ids:
+            way = getattr(r, "per_part_path", {}).get(p)
+            d = getattr(r, "per_part_dir", {}).get(p)
+            if way is not None:
+                v = way[1] - way[0]
+                paths.append((k, p, d, r.distances[p], np.zeros(3)))
+                paths.append((k, p, v / np.linalg.norm(v), float(np.linalg.norm(v)), way[0]))
+            elif d is not None:
+                paths.append((k, p, d, max(r.distances[p], 5.0), np.zeros(3)))
     at = np.array([k for k, *_ in paths], dtype=np.int64)
-    ends = np.array([d * x for _, _, d, x in paths], float).reshape(-1, 3)
+    ends = np.array([d * x for _, _, d, x, _ in paths], float).reshape(-1, 3)
+    begins = np.array([b for *_, b in paths], float).reshape(-1, 3)
     pi = np.array([world.index[p] for _, p, *_ in paths], dtype=np.int64)
-    path_lo, path_hi = world.lo[pi] + np.minimum(ends, 0), world.hi[pi] + np.maximum(ends, 0)
+    path_lo, path_hi = world.lo[pi] + begins + np.minimum(ends, 0), world.hi[pi] + begins + np.maximum(ends, 0)
 
     def blocks_later(f: str, i: int) -> int | None:
         """Последний шаг после i, деталь которого не проходит мимо f (None: никому не мешает)."""
         a = world.geoms[f].aabb
         near = (at > i) & np.all(path_lo < a[1] - 1e-6, axis=1) & np.all(a[0] < path_hi - 1e-6, axis=1)
         for q in np.nonzero(near)[0][::-1]:
-            k, p, d, x = paths[q]
+            k, p, d, x, b = paths[q]
             if p == f or p in dirs or (long(f) and p in movable and not long(p) and p not in strict):
                 continue  # гайке путь подберётся заново, когда болт уже стоит
-            if hits(p, d, x, [f]):
+            if hits(p, d, x, [f], b):
                 return k
         return None
 
@@ -723,6 +816,7 @@ def place_fasteners(world: CollisionWorld, pr: PlanResult, fast: set[str], sig: 
             if keep:
                 nr = Removal(keep, r.direction, {p: r.distances[p] for p in keep}, review=r.review)
                 nr.per_part_dir = {p: d for p, d in getattr(r, "per_part_dir", {}).items() if p in keep}  # type: ignore[attr-defined]
+                nr.per_part_path = {p: w for p, w in getattr(r, "per_part_path", {}).items() if p in keep}  # type: ignore[attr-defined]
                 out.append(nr)
         here: dict[tuple, list[str]] = {}
         for f in order:
@@ -756,6 +850,8 @@ def show_length(asm: list[Removal], hits) -> None:
         carrier = r
         for p, d in getattr(r, "per_part_dir", {}).items():
             x = r.distances[p]
+            if p in getattr(r, "per_part_path", {}):
+                continue  # путь с поворотом: первый отрезок удлинять нельзя
             for want in (MIN_SHOW_MM, 0.75 * MIN_SHOW_MM, 0.5 * MIN_SHOW_MM):
                 if x < want and not hits(p, d, want, installed):
                     r.distances[p] = want

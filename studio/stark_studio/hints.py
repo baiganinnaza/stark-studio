@@ -19,7 +19,7 @@ from .steps import part_list
 MAX_LEN = 80
 LANGS = ("ru", "kk", "en")
 PROVIDERS = ("anthropic", "openrouter")
-DEFAULT_MODELS = {"anthropic": "claude-opus-5-5", "openrouter": "anthropic/claude-opus-5.5"}
+DEFAULT_MODELS = {"anthropic": "claude-opus-5-6", "openrouter": "anthropic/claude-opus-5.6"}
 OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
 
 
@@ -64,6 +64,18 @@ def template_hint(step: dict, names: dict[str, str], lang: str = "ru") -> str:
 
 LLM_CHUNK = 40      # шагов в одном запросе: 300 шагов в одном ответе не влезают в max_tokens, JSON обрывался
 LLM_WORKERS = 4
+
+
+NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+
+
+def grounded(hint: str, facts: dict) -> bool:
+    """Все числа подсказки (размер, количество, момент) должны быть в данных шага: выдуманный момент затяжки
+    опаснее скучной подсказки, поэтому такая подсказка заменяется шаблоном."""
+    known = {x.replace(",", ".") for x in NUMBER_RE.findall(json.dumps({k: v for k, v in facts.items() if k != "key"},
+                                                                       ensure_ascii=False))}
+    known |= {f"{float(x):g}" for x in known} | {str(len(facts["parts"]))}
+    return all(x.replace(",", ".") in known or f"{float(x.replace(',', '.')):g}" in known for x in NUMBER_RE.findall(hint))
 
 
 def _llm_payload(product: str, steps: list[dict], names: dict[str, str]) -> list[dict]:
@@ -162,6 +174,7 @@ def _llm_chunk(provider: str, product: str, steps: list[dict], names: dict[str, 
         f"Ниже шаги сборки в JSON. Для каждого шага напиши подсказку сборщику на {LANG_NAMES.get(lang, 'русском')} языке, "
         f"которую он прочитает в AR-очках во время работы: 1 короткое предложение, повелительное наклонение, "
         f"не длиннее {MAX_LEN} символов, без кавычек и нумерации. Упомяни крепёж с количеством и момент затяжки, если он указан. "
+        "Если в checks сказано придержать деталь, подвести её снизу или вставить крепёж заранее, скажи об этом в первую очередь. "
         "Не выдумывай инструмент и размеры, которых нет в данных.\n"
         'Ответ: только JSON-объект вида {"<key>": "<подсказка>"} для каждого key.\n\n'
         + json.dumps(payload, ensure_ascii=False)
@@ -171,7 +184,9 @@ def _llm_chunk(provider: str, product: str, steps: list[dict], names: dict[str, 
     if not m:
         raise RuntimeError("LLM вернул ответ без JSON")
     data = json.loads(m.group(0))
-    return {k: str(v).strip()[:MAX_LEN] for k, v in data.items() if isinstance(v, str)}
+    facts = {p["key"]: p for p in payload}
+    return {k: v.strip()[:MAX_LEN] for k, v in data.items()
+            if isinstance(v, str) and k in facts and grounded(v, facts[k])}
 
 
 def generate_hints(product: str, steps: list[dict], names: dict[str, str], lang: str = "ru",

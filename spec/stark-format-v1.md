@@ -23,6 +23,7 @@ project.stark
 * Пути установки (`insertPath`, `partPaths`) заданы **смещениями в метрах в системе сцены glTF**
   относительно итоговой позиции детали. Последняя точка всегда `[0, 0, 0]`.
   Плеер анимирует деталь от `path[0]` до `path[last]` (цикл ~2 с).
+  Точек может быть больше двух (деталь заводится с поворотом): плеер идёт по всем отрезкам подряд.
 
 ## manifest.json
 
@@ -34,7 +35,7 @@ project.stark
   "createdAt": "2026-11-24T16:00:00+00:00",
   "units": "m", "sourceUnits": "mm", "upAxis": "Y",
   "languages": ["ru"],
-  "generator": "stark-studio 0.1",
+  "generator": "stark-studio 1.0.0",
   "stats": { "parts": 17, "steps": 8, "triangles": 7656 }
 }
 ```

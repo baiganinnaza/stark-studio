@@ -56,6 +56,9 @@ def _expand(pr: PlanResult, units: dict[str, list[str]]) -> PlanResult:
         ppd = getattr(r, "per_part_dir", None)
         if ppd is not None:
             nr.per_part_dir = {m: ppd[i] for i in r.part_ids if i in ppd for m in units.get(i, [i])}  # type: ignore[attr-defined]
+        way = getattr(r, "per_part_path", None)
+        if way:
+            nr.per_part_path = {m: way[i] for i in r.part_ids if i in way for m in units.get(i, [i])}  # type: ignore[attr-defined]
         if getattr(r, "group", False):
             nr.group = True  # type: ignore[attr-defined]
         if getattr(r, "preload", False):

@@ -32,6 +32,11 @@ def insert_path(direction_mm_world: np.ndarray, dist_mm: float) -> list[list[flo
     return [[round(float(x), 5) for x in v], [0.0, 0.0, 0.0]]
 
 
+def bent_insert_path(way_mm_world: list[np.ndarray]) -> list[list[float]]:
+    """Путь с поворотом: way — смещения при извлечении [поворот, конец], установка идёт в обратную сторону."""
+    return [[round(float(x), 5) for x in R_GLTF @ np.asarray(w) * 0.001] for w in reversed(way_mm_world)] + [[0.0, 0.0, 0.0]]
+
+
 def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[str]]) -> list[dict]:
     groups = list(reversed(plan.removals))
     steps: list[dict] = []
@@ -40,7 +45,8 @@ def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[st
         paths = {}
         for pid in g.part_ids:
             d = dirs.get(pid, g.direction)
-            paths[pid] = insert_path(d, g.distances[pid]) if d is not None else None
+            way = getattr(g, "per_part_path", {}).get(pid)
+            paths[pid] = bent_insert_path(way) if way else insert_path(d, g.distances[pid]) if d is not None else None
         is_fast = all("fastener" in tags.get(p, []) for p in g.part_ids)
         if is_fast:
             target = None

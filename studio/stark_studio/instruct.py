@@ -37,6 +37,7 @@ HOLD = "Придержите: деталь ещё не закреплена"
 HOLD_AFTER = "Держите до закрепления: сама не устоит"
 BELOW = "Устанавливается снизу: поднимите или переверните узел"
 LOOSE = "В модели деталь ничем не зафиксирована: проверьте крепление"
+BENT = "Заводится с поворотом: следуйте анимации"
 NO_ACCESS = "к головке не подвести ключ"
 
 
@@ -130,6 +131,8 @@ def annotate(steps: list[dict], plan: PlanResult, geoms: dict[str, PartGeom], ta
         # 2. снизу: деталь подводят против силы тяжести
         if installed and any(p in dirs and dirs[p][2] < -0.9 for p in mains + fast):
             checks.append(BELOW)
+        if any(p and len(p) > 2 for p in [*st["partPaths"].values(), *(x for f in st["fasteners"] for x in f["partPaths"].values())]):
+            checks.append(BENT)
         installed |= new
         # 3. инструмент и место для него
         tools: list[str] = []

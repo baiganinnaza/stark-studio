@@ -36,12 +36,16 @@ def replay(data: dict, geoms: dict, tol: float = 0.15) -> dict[str, list[str]]:
             objs[pid] = fcl.CollisionObject(m, fcl.Transform())
     names = {p["id"]: p["name"] for p in data["parts"]}
     fast = {p["id"] for p in data["parts"] if "fastener" in p["tags"]}
-    ignore = {frozenset(x) for x in data["stats"]["interferences"]}
     back = Z_UP_TO_Y_UP[:3, :3].T * 1000
 
     def near(a, b, pad):
         A, B = geoms[a].aabb, geoms[b].aabb
         return np.all(A[0] - pad < B[1]) and np.all(B[0] - pad < A[1])
+
+    # что пересекается уже в собранном CAD (запрессовка, резьба), на пути не считаем ошибкой плана
+    ids = [p for p in geoms if p in objs]
+    ignore = {frozenset((a, b)) for i, a in enumerate(ids) for b in ids[i + 1:]
+              if near(a, b, 0) and fcl.collide(objs[a], objs[b], fcl.CollisionRequest(), fcl.CollisionResult())}
 
     def touch(a, b):
         return near(a, b, TOUCH_MM) and a in objs and b in objs and \
@@ -50,15 +54,22 @@ def replay(data: dict, geoms: dict, tol: float = 0.15) -> dict[str, list[str]]:
     def path_hit(p, path, installed):
         if p not in objs or not path:
             return None
-        v = back @ np.array(path[0])
+        pts = [back @ np.array(x) for x in reversed(path)]  # от собранного положения наружу
+        for a, b in zip(pts, pts[1:]):
+            o = leg_hit(p, a, b - a, installed)
+            if o:
+                return o
+        return None
+
+    def leg_hit(p, start, v, installed):
         end = float(np.linalg.norm(v))
-        A = geoms[p].aabb
+        A = geoms[p].aabb + start
         lo, hi = np.minimum(A[0], A[0] + v), np.maximum(A[1], A[1] + v)
         cand = [o for o in installed if o != p and o in objs and frozenset((p, o)) not in ignore
                 and np.all(lo < geoms[o].aabb[1]) and np.all(geoms[o].aabb[0] < hi)]
         for t in np.arange(STEP_MM, end + 1e-9, STEP_MM) if cand else ():
             off = v / end * t
-            objs[p].setTransform(fcl.Transform(off))
+            objs[p].setTransform(fcl.Transform(start + off))
             for o in cand:
                 B = geoms[o].aabb
                 if np.all(A[0] + off < B[1]) and np.all(B[0] < A[1] + off) and \

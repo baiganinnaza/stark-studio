@@ -11,6 +11,7 @@ import numpy as np
 import trimesh
 from trimesh.visual.material import PBRMaterial
 
+from . import __version__
 from .cad_import import CadAssembly
 from .geometry import Z_UP_TO_Y_UP
 
@@ -101,7 +102,7 @@ def build_stark(project: dict, glb: bytes) -> bytes:
         "sourceUnits": "mm",
         "upAxis": "Y",
         "languages": sorted(k for k, v in project["hints"].items() if v),
-        "generator": "stark-studio 0.1",
+        "generator": f"stark-studio {__version__}",
         "stats": project.get("stats", {}),
     }
     buf = io.BytesIO()

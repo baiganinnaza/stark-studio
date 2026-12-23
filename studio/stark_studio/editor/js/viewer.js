@@ -156,6 +156,20 @@ function paintXray() {
   }
 }
 
+// точка пути при прогрессе e (0 = начало, 1 = на месте) по длине отрезков, как ModelRenderer.along на очках
+function along(path, e) {
+  const len = path.slice(1).map((q, i) => Math.hypot(q[0] - path[i][0], q[1] - path[i][1], q[2] - path[i][2]));
+  let d = e * len.reduce((a, b) => a + b, 0);
+  for (let i = 0; i < len.length; i++) {
+    if (d <= len[i] || i === len.length - 1) {
+      const k = len[i] ? Math.min(1, d / len[i]) : 1;
+      return path[i].map((x, j) => x + (path[i + 1][j] - x) * k);
+    }
+    d -= len[i];
+  }
+  return path[path.length - 1];
+}
+
 function place(ease) {
   for (const [pid, p] of parts) {
     const i = p.step, s = S.steps[i];
@@ -164,7 +178,7 @@ function place(ease) {
     if (!v) continue;
     // разлёт по направлениям установки: чем позже шаг, тем дальше деталь
     if (view.explode && i > 0) p.obj.position.add(offset(p, v, (view.explode * radius * 2.2 * (i / S.steps.length)) / (Math.hypot(...v) || 1)));
-    if (i === S.sel && ease < 1) p.obj.position.add(offset(p, v, 1 - ease));
+    if (i === S.sel && ease < 1) p.obj.position.add(offset(p, along(partPath(s, pid), ease), 1));
   }
 }
 
