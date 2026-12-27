@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Stark Studio · онлайн-демо</title>
+<link rel="icon" href="favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="fonts/fonts.css">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">
+{ "imports": {
+    "three": "./vendor/three.module.min.js",
+    "three/addons/": "./vendor/addons/"
+} }
+</script>
+</head>
+<body>
+
+<!-- ============ стартовый экран ============ -->
+<div id="home" hidden>
+  <header>
+    <img class="logo" src="logo.svg" alt="Stark">
+    <span class="grow"></span>
+    <button class="btn quiet" data-legacy hidden data-act="link"><svg class="i"><use href="icons.svg#glasses"/></svg>Подключить очки</button>
+  </header>
+  <div class="hb">
+    <div class="drop" id="drop">
+      <svg class="i big"><use href="icons.svg#box"/></svg>
+      <div>
+        <h1>Попробуйте Stark Studio онлайн</h1>
+        <p>Две реальные STEP-сборки обработаны локальным Stark Studio заранее. Откройте 3D-модель, проверьте шаги и отредактируйте черновик. Ваши правки хранятся в этом браузере. Не вводите конфиденциальные данные.</p>
+      </div>
+      <div class="go">
+        <button class="btn" id="sampleBtn">OpenTorque Actuator</button><button id="gearboxBtn" class="btn">Редукторный модуль</button>
+        <button class="btn main" id="fileBtn"><svg class="i"><use href="icons.svg#upload"/></svg title="Импорт доступен в локальном Stark Studio">STEP: локально</button>
+        <input id="fileInput" type="file" accept=".step,.stp" hidden>
+      </div>
+    </div>
+    <div class="demoinfo"><strong>ОНЛАЙН-ДЕМО</strong> · Реальные рассчитанные GLB и шаги. Импорт STEP, пересчёт, генерация PDF, внешний ИИ, утверждение и публикация недоступны здесь; они работают в установленной версии. Это не рабочая инструкция для производства. Не используйте демонстрацию для закрытых данных.<br><small>OpenTorque Actuator: Gabrael Levine, <a href="https://github.com/G-Levine/OpenTorque-Actuator/blob/412762e9a4ca424564d3ebed882db95ef4b22ed9/STEP/opentorque.step">исходный STEP</a> · <a href="./data/OpenTorque-LICENSE.txt">CC BY-SA 4.0</a> · <a href="./data/OpenTorque-PROVENANCE.txt">атрибуция и адаптация</a>. CAD-геометрия и производные инструкции под CC BY-SA 4.0, отдельно от кода Stark Studio.</small></div>
+    <div id="projects" hidden>
+      <div class="ph">
+        <h2>Проекты</h2>
+        <div class="find"><svg class="i"><use href="icons.svg#search"/></svg><input id="projectQuery" type="search" placeholder="Найти проект" aria-label="Найти проект"></div>
+      </div>
+      <table class="tbl">
+        <thead><tr><th></th><th>Название</th><th>Состав</th><th>Готовность</th><th>Изменён</th><th></th></tr></thead>
+        <tbody id="projectRows"></tbody>
+      </table>
+      <p id="noProjects" class="muted" hidden>Ничего не найдено.</p>
+    </div>
+  </div>
+</div>
+
+<!-- ============ рабочее окно ============ -->
+<div id="work" hidden>
+  <div id="top">
+    <a class="logo-btn" href="#" title="Все проекты"><img class="logo" src="logo.svg" alt="Stark: все проекты"></a>
+    <button class="btn quiet" id="projectBtn" aria-haspopup="true"><span class="proj" id="projectName"></span><svg class="i"><use href="icons.svg#chevron-down"/></svg></button>
+    <span class="demoTag" title="Реальный заранее рассчитанный STEP. Редактирование локально; технологическое утверждение отключено.">ДЕМО</span><span class="vsep"></span>
+    <button class="btn quiet icon" id="undoBtn" title="Отменить (Ctrl+Z)" aria-label="Отменить" disabled><svg class="i"><use href="icons.svg#undo-2"/></svg></button>
+    <button class="btn quiet icon" id="redoBtn" title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть" disabled><svg class="i"><use href="icons.svg#redo-2"/></svg></button>
+    <button id="saved" disabled></button>
+    <span class="grow"></span>
+    <button class="btn quiet" id="historyBtn" title="История опубликованных инструкций">Справка</button>
+    <button class="btn main" id="publishBtn">Скачать JSON</button>
+    <button data-legacy hidden class="btn quiet" id="linkBtn" title="Подключение очков: Wi‑Fi и кабель"><span id="linkDot" class="dot"></span><span id="linkText">Подключить очки</span></button>
+    <span class="split" data-legacy hidden>
+      <button class="btn main" id="glassesBtn" title="Отправить сборку на очки: по Wi‑Fi, если передача включена, и по кабелю, если он подключён"><svg class="i"><use href="icons.svg#glasses"/></svg>На очки</button>
+      <button class="btn main" id="sendMore" aria-haspopup="true" aria-label="Другие способы отправки"><svg class="i"><use href="icons.svg#chevron-down"/></svg></button>
+    </span>
+  </div>
+
+  <aside class="pane" id="left">
+    <div class="tabs" role="tablist">
+      <button role="tab" id="tabSteps" data-tab="steps" aria-selected="true">Шаги<b id="stepCount"></b></button>
+      <button role="tab" id="tabParts" data-tab="parts" aria-selected="false">Детали<b id="partCount"></b></button>
+    </div>
+    <div class="find">
+      <svg class="i"><use href="icons.svg#search"/></svg>
+      <input id="query" type="search" placeholder="Найти шаг или деталь" aria-label="Найти шаг или деталь">
+      <button id="onlyIssues" title="Только шаги, которые нужно исправить" aria-label="Только шаги, которые нужно исправить" aria-pressed="false"><svg class="i"><use href="icons.svg#triangle-alert"/></svg></button>
+    </div>
+    <div class="scroll" id="stepList"></div>
+    <div class="scroll" id="partList" hidden></div>
+    <div class="tip" id="tip"></div>
+  </aside>
+
+  <section id="stage">
+    <div id="viewer"></div>
+    <div class="tools">
+      <button class="btn icon" data-pane="left" title="Скрыть или показать список ( [ )" aria-label="Скрыть или показать список"><svg class="i"><use href="icons.svg#panel-left"/></svg></button>
+      <button class="btn icon" data-view="iso" title="Изометрия" aria-label="Изометрия"><svg class="i"><use href="icons.svg#rotate-3d"/></svg></button>
+      <button class="btn" data-view="front">Спереди</button>
+      <button class="btn" data-view="top">Сверху</button>
+      <button class="btn" data-view="side">Сбоку</button>
+      <button class="btn icon" data-view="fit" title="Показать всю сборку (F)" aria-label="Показать всю сборку"><svg class="i"><use href="icons.svg#maximize"/></svg></button>
+    </div>
+    <div class="tools r">
+      <label title="Раздвинуть детали"><span>Разлёт</span><input type="range" id="explode" min="0" max="1" step="0.01" value="0" aria-label="Разлёт"></label>
+      <button class="btn icon" id="autoFocus" aria-pressed="true" title="Камера следует за шагом" aria-label="Камера следует за шагом"><svg class="i"><use href="icons.svg#video"/></svg></button>
+      <button class="btn icon" id="hideFuture" aria-pressed="false" title="Скрыть ещё не установленные детали" aria-label="Скрыть ещё не установленные детали"><svg class="i"><use href="icons.svg#eye-off"/></svg></button>
+      <button class="btn icon" id="isolate" aria-pressed="false" title="Показать только детали шага" aria-label="Показать только детали шага"><svg class="i"><use href="icons.svg#focus"/></svg></button>
+      <button class="btn" id="asGlasses" aria-pressed="false" title="Предпросмотр текущего черновика">Предпросмотр</button>
+      <button class="btn icon" data-pane="right" title="Скрыть или показать свойства шага ( ] )" aria-label="Скрыть или показать свойства шага"><svg class="i"><use href="icons.svg#panel-right"/></svg></button>
+    </div>
+    <div id="hud" hidden></div>
+    <div id="tag3d" hidden></div>
+  </section>
+
+  <aside class="pane" id="detail" aria-label="Свойства шага"></aside>
+
+  <div id="strip">
+    <button class="btn quiet icon" id="prevBtn" title="Предыдущий шаг (стрелка влево)" aria-label="Предыдущий шаг"><svg class="i"><use href="icons.svg#skip-back"/></svg></button>
+    <button class="btn icon" id="playBtn" title="Проиграть сборку (пробел)" aria-label="Проиграть сборку"><svg class="i"><use href="icons.svg#play"/></svg></button>
+    <button class="btn quiet icon" id="nextBtn" title="Следующий шаг (стрелка вправо)" aria-label="Следующий шаг"><svg class="i"><use href="icons.svg#skip-forward"/></svg></button>
+    <div id="segs"></div>
+    <div id="count"></div>
+  </div>
+
+  <div id="foot">
+    <button id="issuesBtn" aria-haspopup="true"></button>
+    <span class="grow"></span>
+    <span id="stats"></span>
+  </div>
+</div>
+
+<!-- ============ меню ============ -->
+<div class="pop" id="issues" hidden></div>
+<div class="pop" id="projectMenu" hidden>
+  <button data-act="home"><svg class="i"><use href="icons.svg#folder-open"/></svg><span>Все проекты</span></button>
+  <button data-act="rename"><svg class="i"><use href="icons.svg#pencil"/></svg><span>Переименовать</span></button>
+  <hr>
+  <button id="draftPdfBtn"><svg class="i"><use href="icons.svg#download"/></svg><span>Скачать пример PDF<small>Заранее созданный; текущие правки не включены.</small></span></button>
+  <button id="diagnosticsBtn"><svg class="i"><use href="icons.svg#box"/></svg><span>Отчёт об импорте</span></button>
+  <button hidden disabled id="legacyBtn"><svg class="i"><use href="icons.svg#glasses"/></svg><span>Дополнительно: режим очков</span></button>
+  <button hidden disabled id="hintsBtn"><svg class="i"><use href="icons.svg#sparkles"/></svg><span>Написать подсказки<small>Для всех шагов: ru, kk или en</small></span></button>
+  <button hidden disabled id="replanBtn"><svg class="i"><use href="icons.svg#refresh-cw"/></svg><span>Пересчитать шаги из CAD<small>Ваши правки будут заменены</small></span></button>
+</div>
+<div class="pop" id="sendMenu" hidden>
+  <button id="sendWifi"><svg class="i"><use href="icons.svg#wifi"/></svg><span>Только по Wi‑Fi<small id="sendWifiNote"></small></span></button>
+  <button id="sendUsb"><svg class="i"><use href="icons.svg#usb"/></svg><span>Только по кабелю<small>Очки подключены по USB</small></span></button>
+  <button id="exportBtn"><svg class="i"><use href="icons.svg#download"/></svg><span>Скачать черновик .stark<small>Не является утверждённой версией</small></span></button>
+</div>
+<div class="pop" id="rowMenu" hidden>
+  <button data-row="rename"><svg class="i"><use href="icons.svg#pencil"/></svg><span>Переименовать</span></button>
+  <button hidden disabled data-row="delete" class="danger"><svg class="i"><use href="icons.svg#trash-2"/></svg><span>Удалить</span></button>
+</div>
+
+<!-- ============ окна ============ -->
+<dialog id="linkDlg" class="wide" aria-labelledby="linkTitle">
+  <div class="dh"><span id="linkTitle">Подключение очков</span><button class="btn quiet icon x" data-close aria-label="Закрыть"><svg class="i"><use href="icons.svg#x"/></svg></button></div>
+  <div id="linkOff">
+    <div class="db">
+      <p>Включите передачу по Wi‑Fi, и очки в этой сети смогут забирать сборку без кабеля.</p>
+      <p class="muted">Очки получат только пакет, который вы отправили кнопкой «На очки», и только после сканирования QR-кода. CAD-файл и редактор в сеть не открываются.</p>
+      <p class="muted">По кабелю включать ничего не нужно: подключите очки и нажмите «На очки».</p>
+    </div>
+    <div class="df"><span class="grow"></span><button id="linkStart" class="btn main"><svg class="i"><use href="icons.svg#wifi"/></svg>Включить Wi‑Fi</button></div>
+  </div>
+  <div id="linkOn" hidden>
+    <div class="two">
+      <div>
+        <div class="qr"><img id="qrImg" alt="QR-код для очков"></div>
+        <select id="linkAddr" hidden title="Адрес этого компьютера в сети" aria-label="Адрес этого компьютера в сети"></select>
+        <div class="addr" id="pairUrl"></div>
+      </div>
+      <div>
+        <ol>
+          <li>Подключите очки к той же сети Wi‑Fi, что и этот компьютер.</li>
+          <li>На Rokid: двойное касание, затем «Wi‑Fi: подключить к Studio».</li>
+          <li>Посмотрите на код с 30–50 см. Либо один раз отправьте сборку по кабелю, и очки подключатся сами.</li>
+        </ol>
+        <p class="muted">Телефон или Beam Pro: откройте ссылку из QR-кода и нажмите «Открыть в Stark Player».</p>
+        <div id="linkDevices"></div>
+        <div id="linkCurrent" class="muted"></div>
+      </div>
+    </div>
+    <div class="df">
+      <button id="linkReset" class="btn quiet" title="Уже подключённые очки потеряют доступ">Новый QR-код</button>
+      <button id="linkStop" class="btn quiet">Выключить Wi‑Fi</button>
+      <span class="grow"></span>
+      <button id="linkSend" class="btn main">Отправить на очки</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="historyDlg" class="wide" aria-labelledby="historyTitle">
+  <div class="dh"><span id="historyTitle">О режиме демонстрации</span><button class="btn quiet icon x" data-close aria-label="Закрыть">×</button></div>
+  <div class="db"><p class="muted">Две реальные STEP-сборки рассчитаны заранее, правки черновика остаются в браузере. Для импорта, расчёта и выпуска инструкций нужна локальная версия.</p><div id="revisionList" aria-live="polite"></div></div>
+</dialog>
+<dialog id="reportDlg" aria-labelledby="reportTitle">
+  <div class="dh"><span id="reportTitle">Отчёт об импорте</span><button class="btn quiet icon x" data-close aria-label="Закрыть">×</button></div>
+  <div class="db" id="reportBody"></div>
+</dialog>
+
+<dialog id="importDlg" aria-labelledby="importName">
+  <form method="dialog">
+    <div class="dh"><span id="importName"></span></div>
+    <div class="db">
+      <fieldset class="axis">
+        <legend>Какая ось в CAD направлена вверх?</legend>
+        <label><input type="radio" name="up" value="Z" checked><span>Z</span></label>
+        <label><input type="radio" name="up" value="Y"><span>Y</span></label>
+      </fieldset>
+      <p class="muted">Если модель ляжет на бок, импортируйте файл ещё раз с другой осью.</p>
+    </div>
+    <div class="df"><span class="grow"></span><button class="btn quiet" value="">Отмена</button><button class="btn main" value="ok">Импортировать</button></div>
+  </form>
+</dialog>
+
+<dialog id="askDlg" aria-labelledby="askTitle">
+  <form method="dialog">
+    <div class="dh"><span id="askTitle"></span></div>
+    <div class="db" id="askBody"></div>
+    <div class="df"><span class="grow"></span><button class="btn quiet" value="" formnovalidate>Отмена</button><button class="btn main" id="askOk" value="ok"></button></div>
+  </form>
+</dialog>
+
+<div id="busy" hidden><div><span class="spinner"></span><span id="busyText"></span></div></div>
+<div id="toast" hidden><svg class="i"><use href=""/></svg><span id="status" role="status"></span><button id="toastUndo" hidden>Отменить</button><button id="toastClose" aria-label="Закрыть"><svg class="i"><use href="icons.svg#x"/></svg></button></div>
+
+<script type="module" src="js/app.js"></script>
+<script type="module">document.body.dataset.demo="true";</script>
+</body>
+</html>
