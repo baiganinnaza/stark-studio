@@ -18,7 +18,10 @@ from OCP.TCollection import TCollection_ExtendedString
 from OCP.TDataStd import TDataStd_Name
 from OCP.TDF import TDF_Label, TDF_Tool
 from OCP.TCollection import TCollection_AsciiString
-from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
+try:  # cadquery-ocp 7.8.x and older
+    from OCP.TDF import TDF_LabelSequence
+except ImportError:  # newer generic collection bindings
+    from OCP.collections import Sequence_TDF_Label as TDF_LabelSequence
 from OCP.TDocStd import TDocStd_Document
 from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
 from OCP.TopExp import TopExp_Explorer
@@ -26,6 +29,17 @@ from OCP.TopLoc import TopLoc_Location
 from OCP.TopoDS import TopoDS
 from OCP.XCAFApp import XCAFApp_Application
 from OCP.XCAFDoc import (XCAFDoc_ColorGen, XCAFDoc_ColorSurf, XCAFDoc_DocumentTool)
+
+
+# Fail rather than silently truncate an assembly or publish incomplete instructions.
+@dataclass(frozen=True)
+class ImportLimits:
+    file_bytes: int = 128 * 1024 * 1024
+    parts: int = 4096
+    unique_triangles: int = 3_000_000
+    instance_triangles: int = 6_000_000
+    labels: int = 32768
+    depth: int = 64
 
 
 @dataclass
@@ -57,6 +71,7 @@ class CadAssembly:
     name: str
     shapes: dict[str, ShapeDef]
     parts: list[PartInstance]
+    diagnostics: dict = field(default_factory=dict)
 
 
 def _label_name(label: TDF_Label) -> str:
@@ -126,31 +141,53 @@ def _bbox_diag(shape) -> float:
     return float(lo.Distance(hi))
 
 
-def tessellate(shape, rel_deflection: float = 0.002, ang_deflection: float = 0.3):
+def tessellate(shape, rel_deflection: float = 0.002, ang_deflection: float = 0.3, *, triangle_limit: int = 3_000_000):
     """Триангуляция формы. Прогиб относительно размера детали."""
-    lin = max(0.01, _bbox_diag(shape) * rel_deflection)
+    diag = _bbox_diag(shape)
+    if not np.isfinite(diag):
+        raise ValueError("Неконечные размеры формы в STEP")
+    lin = max(0.01, diag * rel_deflection)
     BRepMesh_IncrementalMesh(shape, lin, False, ang_deflection, True)
     verts, faces, offset = [], [], 0
+    face_cast = getattr(TopoDS, "Face_s", None) or TopoDS.Face
+    remaining = triangle_limit
     exp = TopExp_Explorer(shape, TopAbs_FACE)
     while exp.More():
-        face = TopoDS.Face(exp.Current())
+        face = face_cast(exp.Current())
         loc = TopLoc_Location()
         tri = BRep_Tool.Triangulation_s(face, loc)
-        if tri is not None:
-            trsf = loc.Transformation()
-            n = tri.NbNodes()
-            pts = np.empty((n, 3))
-            for i in range(1, n + 1):
-                p = tri.Node(i).Transformed(trsf)
-                pts[i - 1] = (p.X(), p.Y(), p.Z())
-            tris = np.empty((tri.NbTriangles(), 3), dtype=np.int64)
-            rev = face.Orientation() == TopAbs_REVERSED
-            for i in range(1, tri.NbTriangles() + 1):
-                a, b, c = tri.Triangle(i).Get()
-                tris[i - 1] = (a, c, b) if rev else (a, b, c)
-            verts.append(pts)
-            faces.append(tris - 1 + offset)
-            offset += n
+        if tri is None or not tri.NbTriangles():
+            raise ValueError("Не удалось построить сетку одной из поверхностей STEP")
+        remaining -= tri.NbTriangles()
+        if remaining < 0 or tri.NbNodes() > 9_000_000:
+            raise ValueError("Превышен лимит или повреждена сетка STEP: упростите модель")
+        trsf = loc.Transformation()
+        n = tri.NbNodes()
+        tris = np.empty((tri.NbTriangles(), 3), dtype=np.int64)
+        rev = face.Orientation() == TopAbs_REVERSED
+        for i in range(1, tri.NbTriangles() + 1):
+            a, b, c = tri.Triangle(i).Get()
+            tris[i - 1] = (a, c, b) if rev else (a, b, c)
+        if tris.min() < 1 or tris.max() > n:
+            raise ValueError("Повреждённая сетка STEP: индексы")
+        # OCCT triangulations may retain unused nodes, e.g. after edge healing.
+        # Compact referenced nodes only. Their number is inherently <= 3 * tris;
+        # this preserves geometry and avoids allocating unused coordinates.
+        if n <= 3 * len(tris):
+            ids = np.arange(1, n + 1, dtype=np.int64)
+            local_faces = tris - 1
+        else:
+            ids, compact = np.unique(tris.ravel(), return_inverse=True)
+            local_faces = compact.reshape(-1, 3)
+        pts = np.empty((len(ids), 3))
+        for i, node in enumerate(ids):
+            point = tri.Node(int(node)).Transformed(trsf)
+            pts[i] = (point.X(), point.Y(), point.Z())
+        if not np.isfinite(pts).all():
+            raise ValueError("Повреждённая сетка STEP: координаты")
+        verts.append(pts)
+        faces.append(local_faces + offset)
+        offset += len(pts)
         exp.Next()
     if not verts:
         return np.zeros((0, 3)), np.zeros((0, 3), dtype=np.int64)
@@ -160,8 +197,14 @@ def tessellate(shape, rel_deflection: float = 0.002, ang_deflection: float = 0.3
 DEFAULT_COLOR = (0.7, 0.7, 0.7, 1.0)
 
 
-def read_step(path: str | Path) -> CadAssembly:
+def read_step(path: str | Path, *, limits: ImportLimits | None = None) -> CadAssembly:
+    limits = limits or ImportLimits()
     path = Path(path)
+    if not path.is_file():
+        raise ValueError(f"Файл STEP не найден: {path.name}")
+    size = path.stat().st_size
+    if not size or size > limits.file_bytes:
+        raise ValueError(f"STEP пуст или превышает лимит {limits.file_bytes} байт")
     app = XCAFApp_Application.GetApplication_s()
     doc = TDocStd_Document(TCollection_ExtendedString("XmlXCAF"))
     app.InitDocument(doc)
@@ -170,6 +213,8 @@ def read_step(path: str | Path) -> CadAssembly:
     reader.SetColorMode(True)
     if reader.ReadFile(str(path)) != IFSelect_RetDone:
         raise ValueError(f"Не удалось прочитать STEP: {path.name}")
+    # Set the transfer target explicitly, including for inch/metre or mixed-unit STEP.
+    reader.ChangeReader().SetSystemLengthUnit(1.0)  # mm per model unit
     if not reader.Transfer(doc):
         raise ValueError(f"Ошибка переноса STEP: {path.name}")
 
@@ -178,24 +223,43 @@ def read_step(path: str | Path) -> CadAssembly:
 
     shapes: dict[str, ShapeDef] = {}
     parts: list[PartInstance] = []
-    shape_keys: dict[str, str] = {}
-
-    def shape_for(ref: TDF_Label, inherited_color):
+    shape_keys: dict[str, str | None] = {}
+    unique_tris = instance_tris = visited = skipped = 0
+    def entry_of(label):
         e = TCollection_AsciiString()
-        TDF_Tool.Entry_s(ref, e)
-        entry = e.ToCString()
+        TDF_Tool.Entry_s(label, e)
+        return e.ToCString()
+
+    def shape_for(ref: TDF_Label):
+        nonlocal unique_tris
+        entry = entry_of(ref)
         if entry in shape_keys:
             return shape_keys[entry]
         key = f"G{len(shapes) + 1:03d}"
         shape = st.GetShape_s(ref)
-        v, f = tessellate(shape)
-        color = _label_color(ct, ref) or inherited_color or DEFAULT_COLOR
+        if shape.IsNull():
+            raise ValueError("Пустая ссылка на геометрию STEP")
+        v, f = tessellate(shape, triangle_limit=limits.unique_triangles - unique_tris)
+        if not len(f):
+            shape_keys[entry] = None
+            return None
+        unique_tris += len(f)
+        color = _label_color(ct, ref) or DEFAULT_COLOR
         shapes[key] = ShapeDef(key=key, name=_label_name(ref) or key, vertices=v, faces=f, color=color)
         shape_keys[entry] = key
         return key
 
     def walk(label: TDF_Label, trsf: np.ndarray, path_names: list[str], inst_name: str, inst_color,
-             units: list[str]):
+             units: list[str], ancestors: tuple[str, ...]):
+        nonlocal visited, instance_tris, skipped
+        visited += 1
+        if visited > limits.labels or len(ancestors) > limits.depth:
+            raise ValueError("Слишком большое или глубокое дерево сборки STEP")
+        entry = entry_of(label)
+        if entry in ancestors:
+            raise ValueError("Циклическая ссылка в сборке STEP")
+        if not np.isfinite(trsf).all():
+            raise ValueError("Неконечная трансформация детали STEP")
         if st.IsAssembly_s(label):
             comps = TDF_LabelSequence()
             st.GetComponents_s(label, comps, False)
@@ -206,16 +270,20 @@ def read_step(path: str | Path) -> CadAssembly:
                 if st.GetReferredShape_s(comp, ref):
                     cname = _label_name(comp)
                     ccolor = _label_color(ct, comp) or inst_color
-                    ce = TCollection_AsciiString()
-                    TDF_Tool.Entry_s(comp, ce)
                     walk(ref, trsf @ loc, path_names + [_label_name(label)], cname, ccolor,
-                         units + [ce.ToCString()])
+                         units + [entry_of(comp)], ancestors + (entry,))
+                else:
+                    raise ValueError("Неразрешённая ссылка на компонент STEP")
             return
         if not st.IsShape_s(label):
             return
-        key = shape_for(label, inst_color)
-        if not len(shapes[key].faces):
+        key = shape_for(label)
+        if key is None:
+            skipped += 1
             return  # пустой компаунд/кривые без граней: не деталь
+        instance_tris += len(shapes[key].faces)
+        if len(parts) >= limits.parts or instance_tris > limits.instance_triangles:
+            raise ValueError("Превышен лимит экземпляров или треугольников: разделите сборку STEP")
         name = inst_name or _label_name(label) or key
         color = inst_color or shapes[key].color
         parts.append(PartInstance(id=f"P{len(parts) + 1:03d}", name=name, shape_key=key,
@@ -228,8 +296,13 @@ def read_step(path: str | Path) -> CadAssembly:
         lab = free.Value(i)
         if i == 1 and _label_name(lab):
             root_name = _label_name(lab)
-        walk(lab, np.eye(4), [], "", None, [])
+        walk(lab, np.eye(4), [], "", None, [], ())
 
     if not parts:
         raise ValueError("В STEP не найдено деталей")
-    return CadAssembly(name=root_name, shapes=shapes, parts=parts)
+    warnings = [f"Пропущено объектов без граней: {skipped}"] if skipped else []
+    return CadAssembly(name=root_name, shapes=shapes, parts=parts, diagnostics={
+        "coordinateUnit": "mm", "roots": free.Length(), "instances": len(parts),
+        "uniqueShapes": len(shapes), "uniqueTriangles": unique_tris,
+        "instanceTriangles": instance_tris, "skippedNonSolid": skipped, "warnings": warnings,
+    })

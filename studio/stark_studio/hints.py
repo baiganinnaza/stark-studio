@@ -1,9 +1,9 @@
-"""Короткие подсказки к шагам (≤80 символов): LLM, если есть ключ API, иначе шаблон.
+"""Короткие подсказки к шагам (≤80 символов): локальный шаблон по умолчанию, LLM только при явном согласии.
 
 Провайдеры LLM: Anthropic (Claude API) и OpenRouter (OpenAI-совместимый API, через него
 доступны модели разных поставщиков). Выбор: `STARK_LLM_PROVIDER`, иначе по заданному ключу.
 
-В LLM уходят только названия изделия и деталей, инструмент и крепёж. Геометрия и
+При согласии в LLM уходят названия деталей/узла, крепёж, инструмент и проверки шага. Геометрия и
 сам CAD-файл компьютер не покидают (NDA).
 """
 from __future__ import annotations
@@ -59,7 +59,12 @@ def template_hint(step: dict, names: dict[str, str], lang: str = "ru") -> str:
             t += "; закрепите " + ", ".join(f"{f['name']} ×{f['qty']}" for f in fast)
     if step.get("tool"):
         t += f" ({step['tool']})"
-    return t[:MAX_LEN]
+    if len(t) <= MAX_LEN:
+        return t
+    # Never truncate a quantity, thread designation or tool size mid-field.
+    return {"en": "Use the parts list, tools and checks shown for this step.",
+            "kk": "Осы қадамның бөлшектер тізімін, құралдары мен тексерулерін қараңыз."}.get(
+                lang, "Сверьтесь с перечнем деталей, инструментом и проверками этого шага.")
 
 
 LLM_CHUNK = 40      # шагов в одном запросе: 300 шагов в одном ответе не влезают в max_tokens, JSON обрывался
@@ -67,15 +72,33 @@ LLM_WORKERS = 4
 
 
 NUMBER_RE = re.compile(r"\d+(?:[.,]\d+)?")
+# Torque must come from the torque field, never a coincidental number in a part name.
+TORQUE_UNIT = r"(?:[НHn]\s*[·⋅*×.\-]?\s*[мm]|ньютон[а-я]*[ -]*метр[а-я]*|newton[ -]*met(?:er|re)s?)"
+TORQUE_RE = re.compile(r"(?<![-−.,\d])(\d+(?:[.,]\d+)?)\s*" + TORQUE_UNIT + r"(?!\w)", re.I)
+TORQUE_WORD = re.compile(TORQUE_UNIT + r"(?!\w)|момент(?:ом|у|а)?\s+затяжки|torque|айналдыру момент", re.I)
 
 
 def grounded(hint: str, facts: dict) -> bool:
-    """Все числа подсказки (размер, количество, момент) должны быть в данных шага: выдуманный момент затяжки
-    опаснее скучной подсказки, поэтому такая подсказка заменяется шаблоном."""
-    known = {x.replace(",", ".") for x in NUMBER_RE.findall(json.dumps({k: v for k, v in facts.items() if k != "key"},
-                                                                       ensure_ascii=False))}
-    known |= {f"{float(x):g}" for x in known} | {str(len(facts["parts"]))}
-    return all(x.replace(",", ".") in known or f"{float(x.replace(',', '.')):g}" in known for x in NUMBER_RE.findall(hint))
+    """Reject unknown numbers; only explicit, unambiguous torque data may justify a torque.
+
+    A filter, not certification: instructions still require human review before publication.
+    """
+    if not hint.strip() or len(hint) > MAX_LEN or any(ord(c) < 32 for c in hint):
+        return False
+    if TORQUE_WORD.search(hint):
+        records = facts.get("fasteners") or []
+        values = [f.get("torqueNm") for f in records]
+        if not values or any(type(x) not in (int, float) or not 0 < x < float("inf") for x in values):
+            return False
+        numbers = [float(x.replace(",", ".")) for x in TORQUE_RE.findall(hint)]
+        if len(set(values)) != 1 or not numbers or any(x != values[0] for x in numbers):
+            return False
+        # Every torque unit must be attached to a recognised positive value.
+        if re.search(TORQUE_UNIT + r"(?!\w)", TORQUE_RE.sub("", hint), re.I):
+            return False
+    known_text = json.dumps({k: v for k, v in facts.items() if k != "key"}, ensure_ascii=False)
+    known = {float(x.replace(",", ".")) for x in NUMBER_RE.findall(known_text)}
+    return all(float(x.replace(",", ".")) in known for x in NUMBER_RE.findall(hint))
 
 
 def _llm_payload(product: str, steps: list[dict], names: dict[str, str]) -> list[dict]:
@@ -170,9 +193,8 @@ def _llm_chunk(provider: str, product: str, steps: list[dict], names: dict[str, 
     """Один запрос к LLM на часть шагов."""
     payload = _llm_payload(product, steps, names)
     prompt = (
-        f"Изделие: {product}.\n"
         f"Ниже шаги сборки в JSON. Для каждого шага напиши подсказку сборщику на {LANG_NAMES.get(lang, 'русском')} языке, "
-        f"которую он прочитает в AR-очках во время работы: 1 короткое предложение, повелительное наклонение, "
+        f"для просмотра на экране во время работы: 1 короткое предложение, повелительное наклонение, "
         f"не длиннее {MAX_LEN} символов, без кавычек и нумерации. Упомяни крепёж с количеством и момент затяжки, если он указан. "
         "Если в checks сказано придержать деталь, подвести её снизу или вставить крепёж заранее, скажи об этом в первую очередь. "
         "Не выдумывай инструмент и размеры, которых нет в данных.\n"
@@ -185,7 +207,7 @@ def _llm_chunk(provider: str, product: str, steps: list[dict], names: dict[str, 
         raise RuntimeError("LLM вернул ответ без JSON")
     data = json.loads(m.group(0))
     facts = {p["key"]: p for p in payload}
-    return {k: v.strip()[:MAX_LEN] for k, v in data.items()
+    return {k: v.strip() for k, v in data.items()
             if isinstance(v, str) and k in facts and grounded(v, facts[k])}
 
 
@@ -193,17 +215,17 @@ def generate_hints(product: str, steps: list[dict], names: dict[str, str], lang:
                    use_llm: bool | None = None) -> tuple[dict[str, str], str]:
     """Возвращает (подсказки, источник: 'llm' | 'template ...')."""
     hints = {st["hintKey"]: template_hint(st, names, lang) for st in steps}
+    if use_llm is not True or not steps:
+        return hints, "template"
     try:
         provider = llm_provider()
-    except ValueError as e:
-        return hints, f"template ({e})"
-    if use_llm is None:
-        use_llm = provider is not None
-    if use_llm:
-        try:
-            got = llm_hints(product, steps, names, lang, provider)
-            hints.update({k: v for k, v in got.items() if k in hints and v})
-            return hints, "llm"
-        except Exception as e:  # noqa: BLE001 - без сети работаем на шаблонах
-            return hints, f"template (LLM недоступен: {type(e).__name__})"
-    return hints, "template"
+        if provider is None:
+            return hints, "template (LLM недоступен: нет провайдера)"
+        got = llm_hints(product, steps, names, lang, provider)
+        accepted = {k: v for k, v in got.items() if k in hints and v}
+        hints.update(accepted)
+        if not accepted:
+            return hints, "template (ответ LLM не прошёл проверку)"
+        return hints, "llm" if len(accepted) == len(hints) else "mixed"
+    except Exception as e:  # never log user names, prompts, keys or raw provider errors
+        return hints, f"template (LLM недоступен: {type(e).__name__})"

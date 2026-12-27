@@ -12,7 +12,9 @@ export async function api(path, opts = {}) {
   const ct = r.headers.get('content-type') || '';
   const body = ct.includes('json') ? await r.json() : await r.blob();
   if (!r.ok) {
-    const msg = typeof body.detail === 'string' ? body.detail : body.errors?.join('; ') || r.statusText;
+    const info = body.detail ?? body.errors;
+    const msg = Array.isArray(info) ? info.map((v) => typeof v === 'string' ? v : v.msg || v.message || 'Некорректные данные').join('; ')
+      : typeof info === 'string' ? info : info?.errors?.join('; ') || r.statusText;
     throw Object.assign(new Error(msg), { body, status: r.status });
   }
   return body;

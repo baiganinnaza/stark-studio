@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+from collections import Counter
 import json
 import zipfile
 from datetime import datetime, timezone
@@ -70,7 +71,7 @@ def validate(project: dict, glb: bytes) -> tuple[list[str], list[str]]:
     unknown = set(used) - part_ids
     if unknown:
         errors.append(f"Неизвестные детали в шагах: {', '.join(sorted(unknown))}")
-    dup = {x for x in used if used.count(x) > 1}
+    dup = {x for x, count in Counter(used).items() if count > 1}
     if dup:
         errors.append(f"Детали в нескольких шагах: {', '.join(sorted(dup))}")
     left = part_ids - set(used)
@@ -83,7 +84,7 @@ def validate(project: dict, glb: bytes) -> tuple[list[str], list[str]]:
 
 
 def steps_json(project: dict) -> dict:
-    keep = ("id", "title", "parts", "fasteners", "insertPath", "partPaths", "tool", "hintKey", "checks", "camera", "review")
+    keep = ("id", "title", "parts", "fasteners", "insertPath", "partPaths", "tool", "hintKey", "checks", "camera", "review", "reviewResolution", "unit")
     return {
         "formatVersion": FORMAT_VERSION,
         "parts": [{k: p[k] for k in ("id", "name", "qty", "tags")} for p in project["parts"]],
@@ -95,6 +96,7 @@ def build_stark(project: dict, glb: bytes) -> bytes:
     manifest = {
         "formatVersion": FORMAT_VERSION,
         "productId": project["id"],
+        "status": "published" if "publication" in project else "draft",
         "productName": project["name"],
         "author": project.get("author", ""),
         "createdAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -105,6 +107,9 @@ def build_stark(project: dict, glb: bytes) -> bytes:
         "generator": f"stark-studio {__version__}",
         "stats": project.get("stats", {}),
     }
+    if "publication" in project:
+        manifest["publication"] = project["publication"]
+        manifest["createdAt"] = project["publication"]["createdAt"]
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         z.writestr("manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2))

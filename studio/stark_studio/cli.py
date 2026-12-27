@@ -29,13 +29,13 @@ def load_dotenv() -> None:
 
 def main(argv=None):
     load_dotenv()
-    ap = argparse.ArgumentParser(prog="stark-studio", description="CAD (STEP) → шаги сборки → пакет .stark")
+    ap = argparse.ArgumentParser(prog="stark-studio", description="Локальные инструкции: STEP → черновик → проверка → публикация")
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="запустить веб-редактор")
     s.add_argument("--host", default="127.0.0.1", help="по умолчанию только этот компьютер (NDA)")
     s.add_argument("--port", type=int, default=8040)
     s.add_argument("--link", action="store_true", help="сразу включить передачу на очки по Wi‑Fi (порт 8041)")
-    p = sub.add_parser("process", help="STEP → .stark без редактора")
+    p = sub.add_parser("process", help="STEP → черновой .stark, не утверждённый выпуск")
     p.add_argument("step")
     p.add_argument("-o", "--out")
     p.add_argument("--up", default="Z", choices=["Z", "Y"])
@@ -77,7 +77,7 @@ def main(argv=None):
         from . import project as P
         data = P.create_project(Path(a.step), Path(a.step).name, a.up)
         if a.llm:
-            data, src = P.regenerate_hints(data["id"], "ru")
+            data, src = P.regenerate_hints(data["id"], "ru", use_llm=True)
             print("подсказки:", src, file=sys.stderr)
         blob, errors, warnings = P.export(data["id"])
         for w in warnings:

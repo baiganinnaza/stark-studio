@@ -29,6 +29,9 @@ function busy(text) {
   const b = $('#busy');
   clearInterval(ticking);
   b.hidden = !text;
+  // An overlay only catches pointers. Inert also prevents keyboard input into
+  // a focused field while replan/generation/publication is reading the draft.
+  for (const screen of ['#work', '#home']) $(screen).inert = Boolean(text);
   if (!text) return;
   (openDialogs().pop() || document.body).append(b);
   const t0 = Date.now();

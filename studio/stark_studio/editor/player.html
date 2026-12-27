@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark"><title>Stark Studio · Инструкция</title>
+<link rel="icon" href="./favicon.svg"><link rel="stylesheet" href="./fonts/fonts.css"><link rel="stylesheet" href="./player.css">
+<script type="importmap">{"imports":{"three":"./vendor/three.module.min.js","three/addons/":"./vendor/addons/"}}</script>
+</head>
+<body>
+<header><span class="brand">STARK <small>STUDIO</small></span><span>Инструкция оператора</span><span class="tag">Только чтение</span></header>
+<p id="status" role="status">Загрузка опубликованной инструкции…</p>
+<main id="manual" hidden>
+  <div class="summary"><div><div class="eyebrow">Опубликованная редакция</div><h1 id="project-title"></h1><p id="revision"></p></div>
+    <nav aria-label="Файлы этой редакции"><a id="pdf">PDF</a><a id="package">.stark</a><a id="json" download="instruction.json">JSON</a></nav>
+  </div>
+  <div class="workspace">
+    <section class="stage" aria-label="Геометрия текущего шага">
+      <div id="viewport"><p id="model-status" role="status">Загрузка 3D…</p></div>
+      <div class="toolbar"><button id="replay" disabled>Показать движение</button><button id="isolate" aria-pressed="false" disabled>Только детали шага</button><button id="reset" disabled>Исходный вид</button></div>
+      <p class="legend">Голубой: детали шага · Оранжевый: крепёж · Серый: уже установлено</p>
+    </section>
+    <article aria-labelledby="step-title">
+      <div class="eyebrow" id="position"></div><h2 id="step-title"></h2>
+      <label>Язык подсказки <select id="language" aria-label="Язык подсказки"></select></label>
+      <p id="hint" class="hint"></p><small id="hint-source"></small>
+      <div id="facts"></div>
+    </article>
+  </div>
+  <div class="steps"><button id="prev">← Назад</button><label>Перейти к шагу <select id="jump"></select></label><button id="next">Далее →</button></div>
+  <span id="announce" class="sr-only" aria-live="polite"></span>
+</main>
+<noscript>Для интерактивного просмотра нужен JavaScript. Запросите PDF этой редакции у технолога.</noscript>
+<script type="module" src="./player.js"></script>
+</body></html>

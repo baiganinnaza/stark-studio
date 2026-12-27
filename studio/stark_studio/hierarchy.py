@@ -106,6 +106,8 @@ def plan_hierarchical(asm: CadAssembly, geoms, tags, local_dirs, tol: float = 0.
     memo = Memo()  # общая геометрия всех прогонов: сетки, касания и рёбра блокировки считаются один раз
     names = {p.id: p.name for p in asm.parts}
     best = plan(geoms, tags, local_dirs=local_dirs, tol=tol, names=names, memo=memo)
+    original_world = best.world
+    exact_contacts = best.contacts  # do not turn unit adjacency into false part-to-part contacts
     overlaps = best.interferences  # пары настоящих деталей: в планах с узлами вместо них стоят узлы
     if score(best) == (0, 0):
         return best, {}
@@ -127,6 +129,8 @@ def plan_hierarchical(asm: CadAssembly, geoms, tags, local_dirs, tol: float = 0.
             best = pr
             accepted[uid] = (name, ms)
             taken |= set(ms)
+    best.world = original_world
+    best.contacts = exact_contacts
     best.interferences = overlaps
     return best, accepted
 
@@ -140,5 +144,7 @@ def label_units(steps: list[dict], units: dict[str, tuple[str, list[str]]], name
         for uname, ms in units.values():
             if set(ms) <= parts:
                 st["unit"] = base_name(uname) or "узел"
+                check = "Подтвердите, что узел поставляется или собирается заранее: внутренние шаги не проверены"
+                st["review"] = "; ".join(filter(None, (st.get("review"), check)))
                 break
     renumber(steps, names)  # пересчитать автозаголовки с учётом узлов

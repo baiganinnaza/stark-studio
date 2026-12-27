@@ -92,7 +92,7 @@ class Scene:
         c = mid + axis * (n / 2 + 0.5)
         tool = fcl.CollisionObject(fcl.Cylinder(size / 2, n), fcl.Transform(_rotation_to(axis), c))
         half = np.abs(axis) * n / 2 + size
-        for o in installed:
+        for o in sorted(installed):
             a = self.geoms[o].aabb
             if o == pid or len(self.geoms[o].faces) == 0 or np.any(a[0] > c + half) or np.any(a[1] < c - half):
                 continue
@@ -108,8 +108,14 @@ def _step_parts(st: dict) -> tuple[list[str], list[str]]:
 def annotate(steps: list[dict], plan: PlanResult, geoms: dict[str, PartGeom], tags: dict[str, list[str]],
              names: dict[str, str], tol: float = 0.15) -> dict:
     """Заполнить tool, checks и review шагов. Возвращает сводку проверки для stats."""
-    physics = Physics(geoms, tags, plan.contacts, plan.interferences, names)
+    # Planning already computed the immutable physical contact patches on this
+    # tessellation. Reuse only inside this project/run with unchanged tolerance.
+    world = plan.world if plan.world is not None and plan.world.geoms is geoms and plan.world.tol == tol else None
+    physics = Physics(geoms, tags, plan.contacts, plan.interferences, names,
+                      points=world.memo.points if world is not None else None)
     scene = Scene(geoms, tol)
+    if world is not None:
+        scene.objs.update(world.objs)
     dirs = {p: d for r in plan.removals for p, d in (getattr(r, "per_part_dir", None) or {}).items()}
     installed: set[str] = set()
     holds = 0
@@ -121,6 +127,9 @@ def annotate(steps: list[dict], plan: PlanResult, geoms: dict[str, PartGeom], ta
         before = physics.unsupported(installed | set(mains)) - physics.loose
         after = physics.unsupported(installed | set(mains) | set(fast)) - physics.loose
         new = set(mains) | set(fast)
+        if (installed | new) & physics.unverified:
+            problem = "Расчёт равновесия не подтверждён: проверьте опору и оснастку"
+            st["review"] = "; ".join(filter(None, (st.get("review"), problem)))
         if new & after:
             checks.append(HOLD_AFTER)
         elif new & before:
@@ -151,5 +160,8 @@ def annotate(steps: list[dict], plan: PlanResult, geoms: dict[str, PartGeom], ta
                     blocked += 1
         if tools and not st["tool"]:
             st["tool"] = ", ".join(tools)
-    return {"hold": holds, "toolBlocked": blocked, "loose": sorted(physics.loose), "fixture": physics.fixture}
+    return {"hold": holds, "toolBlocked": blocked, "loose": sorted(physics.loose), "fixture": physics.fixture,
+            "unverifiedSupportParts": sorted(physics.unverified),
+            "validationMode": "sampled-mesh", "continuousCollisionCertified": False,
+            "supportModel": "static-equilibrium", "toolAccessModel": "hex-key-envelope"}
 

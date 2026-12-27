@@ -36,6 +36,7 @@ function recompose(fn) {
       const b = before.get(s);
       if (b && b.parts === stepParts(s).sort().join()) continue;
       tidy(s);
+      delete s.reviewResolution;
       if (!b) for (const l of langs) S.hints[l][s.hintKey] = templateHint(s, l);
       else {
         for (const l of b.auto) S.hints[l][s.hintKey] = templateHint(s, l);
@@ -121,7 +122,7 @@ export function mergeSteps(from, to) {
   recompose(() => {
     a.checks = [...new Set([...(a.checks || []), ...(b.checks || [])])];
     a.tool = [...new Set([a.tool, b.tool].filter(Boolean))].join(', ');
-    a.review = a.review || b.review;
+    a.review = [...new Set([a.review, b.review].filter(Boolean))].join('; ') || null;
     put(a, take(stepParts(b)));
     S.sel = S.steps.filter((s) => s !== b).indexOf(a);
   });
@@ -131,5 +132,37 @@ export const deleteStep = (i) => mergeSteps(i, i > 0 ? i - 1 : 1);
 
 export function moveStep(from, to) {
   if (from === to || !S.steps[from] || !S.steps[to]) return;
-  change(() => { const [s] = S.steps.splice(from, 1); S.steps.splice(to, 0, s); S.sel = to; });
+  change(() => {
+    const [s] = S.steps.splice(from, 1); S.steps.splice(to, 0, s); S.sel = to;
+    for (const step of S.steps.slice(Math.min(from, to), Math.max(from, to) + 1)) delete step.reviewResolution;
+  });
+}
+
+/** Waypoints entered in scene axes (Y up) in millimetres. Stored path is in metres,
+ * ends at the installed position, and never claims a collision check. */
+export function manualPath(text) {
+  const lines = text.trim().split(/\r?\n/);
+  if (!text.trim() || lines.length > 64) throw new Error('Укажите от 1 до 64 промежуточных точек.');
+  const path = lines.map((line) => {
+    const xyz = line.trim().split(/\s+/);
+    if (xyz.length !== 3 || !xyz.every((n) => /^[+-]?(?:\d+(?:[.,]\d+)?|[.,]\d+)$/.test(n)))
+      throw new Error('Каждая строка: три числа X Y Z в миллиметрах через пробел.');
+    const p = xyz.map((n) => Number(n.replace(',', '.')) / 1000);
+    if (p.some((n) => !Number.isFinite(n) || Math.abs(n) > 10000)) throw new Error('Координата вне допустимого диапазона.');
+    return p;
+  });
+  if (!path.some((p) => p.some((n) => n !== 0))) throw new Error('Укажите начальное смещение от собранного положения.');
+  if (path.at(-1).some((n) => n !== 0)) path.push([0, 0, 0]);
+  return path;
+}
+export function setManualPath(s, pid, path) {
+  const group = s.parts.includes(pid) ? s : fasteners(s).find((f) => f.partIds.includes(pid));
+  if (!group) throw new Error('Детали больше нет в шаге.');
+  change(() => {
+    (group.partPaths ||= {})[pid] = path;
+    if (pid === s.parts[0]) s.insertPath = path;
+    const note = 'Траектория изменена вручную; проверьте последовательность и зазоры.';
+    if (!String(s.review || '').includes(note)) s.review = [s.review, note].filter(Boolean).join('; ');
+    delete s.reviewResolution;
+  });
 }

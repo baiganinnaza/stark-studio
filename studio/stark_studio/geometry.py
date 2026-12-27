@@ -40,14 +40,19 @@ def relative_key(a: PartGeom, b: PartGeom) -> tuple | None:
 
 def normalize(asm: CadAssembly, up_axis: str = "Z") -> np.ndarray:
     """Матрица, которая приводит сборку к Z вверх, центр XY в 0 и дно на z=0 (мм)."""
+    if not isinstance(up_axis, str) or up_axis.upper() not in UP_AXES:
+        raise ValueError("Ось вверх должна быть Y или Z")
     pre = UP_AXES[up_axis.upper()]
-    pts = []
+    # Keep only one transformed mesh in memory; sharing a shape across many
+    # instances must not require another full copy of the expanded assembly.
+    lo, hi = np.full(3, np.inf), np.full(3, -np.inf)
     for p in asm.parts:
         v = asm.shapes[p.shape_key].vertices
         if len(v):
-            pts.append(trimesh.transform_points(v, pre @ p.transform))
-    allp = np.vstack(pts)
-    lo, hi = allp.min(0), allp.max(0)
+            xyz = trimesh.transform_points(v, pre @ p.transform)
+            lo, hi = np.minimum(lo, xyz.min(0)), np.maximum(hi, xyz.max(0))
+    if not np.isfinite(lo).all() or not np.isfinite(hi).all():
+        raise ValueError("Нет конечных координат для нормализации сборки")
     t = np.eye(4)
     t[:3, 3] = [-(lo[0] + hi[0]) / 2, -(lo[1] + hi[1]) / 2, -lo[2]]
     return t @ pre
@@ -66,8 +71,9 @@ def part_geoms(asm: CadAssembly, norm: np.ndarray) -> dict[str, PartGeom]:
             continue
         com = None
         try:
-            vol = abs(float(m.volume)) if m.is_volume else float(np.prod(m.extents))
-            com = np.asarray(m.center_mass if m.is_volume else m.centroid, float)
+            closed = m.is_volume
+            vol = abs(float(m.volume)) if closed else float(np.prod(m.extents))
+            com = np.asarray(m.center_mass if closed else m.centroid, float)
         except Exception:
             vol = float(np.prod(m.extents))
         if com is not None and not np.all(np.isfinite(com)):

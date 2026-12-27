@@ -160,14 +160,15 @@ class Physics:
         # Готовое изделие само не стоит на столе (узел робота, снятый с руки): в CAD это не рабочая поза,
         # его держат в тисках. Тогда самая большая деталь считается закреплённой.
         self.fixture = False
+        self.unverified: set[str] = set()  # never silently label a failed equilibrium solve "stable"
         full = self.unsupported(geoms)
         total = sum(g.volume for g in geoms.values())
-        if full and sum(geoms[p].volume for p in full) > 0.3 * total:
+        if full and not self.unverified and sum(geoms[p].volume for p in full) > 0.3 * total:
             self.fixture = True
             self._cache.clear()
             self._groups.clear()
             full = self.unsupported(geoms)
-        self.loose = full  # ничем не держатся даже в готовом изделии: вопрос к модели, а не к порядку сборки
+        self.loose = full - self.unverified  # ничем не держатся даже в готовом изделии: вопрос к модели, а не к порядку сборки
 
     def with_fasteners(self, mains) -> set[str]:
         """Детали mains и весь крепёж, который к этому моменту уже можно было поставить."""
@@ -210,11 +211,11 @@ class Physics:
         for a, b in self.fused:
             if a in root and b in root:
                 root[find(a)] = find(b)
-        for f in self.fast & parts:
+        for f in sorted(self.fast & parts):
             nuts = self.nuts_of.get(f, set())
             if nuts and not nuts & parts:
                 continue
-            for o in self.contacts.get(f, ()):
+            for o in sorted(self.contacts.get(f, ())):
                 if o in root:
                     root[find(o)] = find(f)
         return {p: find(p) for p in parts}
@@ -242,7 +243,7 @@ class Physics:
         # каждая группа решается отдельно и запоминается, меняется обычно только одна
         links: dict[str, set[str]] = {r: set() for r in members if r != fixed}
         for a in parts:
-            for b in self.contacts.get(a, ()):
+            for b in sorted(self.contacts.get(a, ())):
                 if b in parts and body[a] != body[b] and body[a] != fixed and body[b] != fixed:
                     links[body[a]].add(body[b])
                     links[body[b]].add(body[a])
@@ -284,7 +285,7 @@ class Physics:
             if a in on_table and body[a] in idx:
                 p = self._on_table(a)
                 add(p, np.tile([0.0, 0, 1], (len(p), 1)), np.zeros(len(p)), idx[body[a]], -1)
-            for b in self.contacts.get(a, ()):
+            for b in sorted(self.contacts.get(a, ())):
                 if b > a and b in parts and body[a] != body[b]:
                     p, n, g = self._pair(a, b)
                     if len(p):
@@ -323,8 +324,10 @@ class Physics:
         rhs[2::6] = 1.0  # вес тела в долях самого себя
         cost = np.concatenate([np.full(nv, 1e-7), np.ones(12 * nb)])
         r = linprog(cost, A_eq=M, b_eq=rhs, bounds=(0, None), method="highs")
-        if r.x is None:
-            return set()  # решатель не справился: молчим, а не пугаем инженера
+        if not r.success or r.x is None or not np.isfinite(r.x).all():
+            unknown = {p for root in ids for p in members[root]}
+            self.unverified.update(unknown)
+            return unknown
         s = r.x[nv:]
         hand = (s[:6 * nb] + s[6 * nb:]).reshape(nb, 6).max(1)
         return {p for r_, h in zip(ids, hand) if h > HELD for p in members[r_]}

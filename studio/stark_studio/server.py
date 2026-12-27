@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import tempfile
+from urllib.parse import quote, urlsplit
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, StrictBool, StrictInt
+from starlette.concurrency import run_in_threadpool
 
+from . import revisions as R
 from . import device as D
 from . import link as L
 from . import project as P
@@ -19,6 +22,84 @@ MAX_UPLOAD = 300 * 1024 * 1024
 MAX_THUMB = 1024 * 1024
 
 app = FastAPI(title="Stark Studio", version="0.1")
+
+
+# Bound JSON and multipart bodies before the framework buffers/parses them. Never
+# trust Content-Length alone. Reject cross-origin browser writes to this local tool.
+class LocalRequestGuard:
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or scope["method"] not in {"POST", "PUT", "PATCH", "DELETE"}:
+            return await self.app(scope, receive, send)
+        headers = dict(scope.get("headers", []))
+        origin = headers.get(b"origin")
+        async def reject(status, reason):
+            await JSONResponse({"detail":reason}, status_code=status)(scope, receive, send)
+        if origin:
+            try:
+                claimed = urlsplit(origin.decode("ascii"))
+                same = claimed.scheme in {"https", "http"} and claimed.netloc.lower() == headers.get(b"host", b"").decode("ascii").lower()
+            except (ValueError, UnicodeError):
+                same = False
+            if not same:
+                return await reject(403, "Запись разрешена только из редактора на том же адресе")
+        path = scope["path"].rstrip("/")
+        cap = (MAX_UPLOAD + (1 << 20) if path == "/api/projects" and scope["method"] == "POST"
+               else MAX_THUMB if path.endswith("/thumb.png") else 16 << 20)
+        try:
+            length = int(headers.get(b"content-length", b"0"))
+        except ValueError:
+            return await reject(400, "Некорректная длина запроса")
+        if length > cap:
+            return await reject(413, "Запрос превышает допустимый размер")
+        # Spool chunked requests once on disk; avoids materializing oversized JSON in memory.
+        if length == 0 or b"transfer-encoding" in headers:
+            with tempfile.SpooledTemporaryFile(max_size=1<<20) as f:
+                size = 0
+                while True:
+                    event = await receive()
+                    if event["type"] != "http.request":
+                        return
+                    chunk = event.get("body", b"")
+                    size += len(chunk)
+                    if size > cap:
+                        return await reject(413, "Запрос превышает допустимый размер")
+                    f.write(chunk)
+                    if not event.get("more_body"):
+                        break
+                f.seek(0)
+                async def replay():
+                    block = f.read(1<<16)
+                    return {"type":"http.request", "body":block, "more_body":f.tell() < size}
+                return await self.app(scope, replay, send)
+        # ASGI servers enforce HTTP framing; also verify bytes supplied by the transport.
+        size = 0
+        async def counted():
+            nonlocal size
+            event = await receive()
+            size += len(event.get("body", b""))
+            if size > cap:
+                raise HTTPException(413, "Запрос превышает допустимый размер")
+            return event
+        return await self.app(scope, counted, send)
+
+app.add_middleware(LocalRequestGuard)
+
+
+@app.exception_handler(R.Conflict)
+async def on_conflict(request, exc):
+    return JSONResponse({"detail":str(exc)}, status_code=409)
+
+@app.exception_handler(R.PublicationOutputError)
+async def on_failed_output(request, exc):
+    return JSONResponse({"detail":str(exc)}, status_code=503)
+
+
+@app.exception_handler(R.NotPublishable)
+async def on_invalid_publication(request, exc):
+    return JSONResponse({"detail":exc.errors}, status_code=422)
 
 
 def _get(pid: str) -> dict:
@@ -35,23 +116,24 @@ def projects():
 
 @app.post("/api/projects")
 async def upload(file: UploadFile = File(...), up_axis: str = Form("Z")):
-    if not file.filename.lower().endswith((".step", ".stp")):
+    fname = Path((file.filename or "").replace("\\", "/")).name[:240]
+    if not fname.lower().endswith((".step", ".stp")):
         raise HTTPException(400, "Нужен файл .step или .stp")
     if up_axis.upper() not in ("Z", "Y"):
         raise HTTPException(400, "up_axis: Z или Y")
-    with tempfile.NamedTemporaryFile(suffix=".step", delete=False) as tmp:
+    with tempfile.TemporaryDirectory(prefix="stark-import-") as tmp:
+        dst = Path(tmp) / "source.step"
         size = 0
-        while chunk := await file.read(1 << 20):
-            size += len(chunk)
-            if size > MAX_UPLOAD:
-                raise HTTPException(413, "Файл больше 300 МБ")
-            tmp.write(chunk)
-    try:
-        data = P.create_project(Path(tmp.name), file.filename, up_axis.upper())
-    except ValueError as e:
-        raise HTTPException(422, str(e))
-    finally:
-        Path(tmp.name).unlink(missing_ok=True)
+        with dst.open("wb") as out:
+            while chunk := await file.read(1 << 20):
+                size += len(chunk)
+                if size > MAX_UPLOAD:
+                    raise HTTPException(413, "Файл больше 300 МБ")
+                out.write(chunk)
+        try:
+            data = await run_in_threadpool(P.create_project, dst, fname, up_axis.upper())
+        except ValueError as e:
+            raise HTTPException(422, str(e))
     return data
 
 
@@ -70,7 +152,7 @@ def get_project(pid: str):
 @app.get("/api/projects/{pid}/model.glb")
 def model(pid: str):
     _get(pid)
-    return FileResponse(P.project_dir(pid) / "model.glb", media_type="model/gltf-binary")
+    return FileResponse(R.safe_child(P.project_dir(pid), "model.glb"), media_type="model/gltf-binary")
 
 
 class Rename(BaseModel):
@@ -96,7 +178,7 @@ def delete_project(pid: str):
 @app.get("/api/projects/{pid}/thumb.png")
 def get_thumb(pid: str):
     _get(pid)
-    f = P.project_dir(pid) / "thumb.png"
+    f = R.safe_child(P.project_dir(pid), "thumb.png")
     if not f.exists():
         raise HTTPException(404, "Миниатюры нет")
     return FileResponse(f, media_type="image/png", headers={"Cache-Control": "no-cache"})
@@ -109,11 +191,12 @@ async def put_thumb(pid: str, request: Request):
     png = await request.body()
     if not png.startswith(b"\x89PNG\r\n\x1a\n") or len(png) > MAX_THUMB:
         raise HTTPException(400, "Нужен PNG до 1 МБ")
-    (P.project_dir(pid) / "thumb.png").write_bytes(png)
+    R.atomic(R.safe_child(P.project_dir(pid), "thumb.png"), png)
     return {"size": len(png)}
 
 
 class StepsUpdate(BaseModel):
+    expected_version: StrictInt | None = None
     steps: list[dict]
     hints: dict[str, dict[str, str]] | None = None
 
@@ -121,16 +204,23 @@ class StepsUpdate(BaseModel):
 @app.put("/api/projects/{pid}/steps")
 def put_steps(pid: str, body: StepsUpdate):
     _get(pid)
-    return P.update_steps(pid, body.steps, body.hints)
+    try:
+        return P.update_steps(pid, body.steps, body.hints, body.expected_version)
+    except R.Conflict:
+        raise
+    except ValueError as e:
+        raise HTTPException(422, str(e))
 
 
 @app.post("/api/projects/{pid}/replan")
-def replan(pid: str):
+def replan(pid: str, expected_version: int | None = None):
     _get(pid)
-    return P.replan(pid)
+    return P.replan(pid, expected_version)
 
 
 class HintsRequest(BaseModel):
+    expected_version: StrictInt | None = None
+    allow_llm: StrictBool = False
     lang: str = "ru"
     only_missing: bool = False
     keys: list[str] | None = None
@@ -141,14 +231,14 @@ def hints(pid: str, body: HintsRequest):
     _get(pid)
     if body.lang not in ("ru", "kk", "en"):
         raise HTTPException(400, "lang: ru, kk или en")
-    data, src = P.regenerate_hints(pid, body.lang, body.only_missing, body.keys)
+    data, src = P.regenerate_hints(pid, body.lang, body.only_missing, body.keys, use_llm=body.allow_llm, expected_version=body.expected_version)
     return {"project": data, "source": src}
 
 
 @app.get("/api/projects/{pid}/validate")
 def validate(pid: str):
     _get(pid)
-    _, errors, warnings = P.export(pid)
+    errors, warnings = P.inspect_draft(pid)
     return {"errors": errors, "warnings": warnings}
 
 
@@ -160,7 +250,75 @@ def export(pid: str):
         return JSONResponse({"errors": errors, "warnings": warnings}, status_code=422)
     fname = f"{pid}.stark"
     return Response(blob, media_type="application/zip",
-                    headers={"Content-Disposition": f'attachment; filename="{fname}"', "X-Stark-Warnings": str(len(warnings))})
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(fname)}", "X-Stark-Warnings": str(len(warnings))})
+
+
+@app.get("/api/projects/{pid}/draft.pdf")
+def export_draft_pdf(pid: str, expected_version: int | None = None):
+    try:
+        blob = P.draft_pdf(pid, expected_version)
+    except (R.Conflict, R.NotPublishable):
+        raise
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Проект не найден")
+    return Response(blob, media_type="application/pdf", headers={
+        "Content-Disposition": f"attachment; filename*=UTF-8''{quote(pid + '-DRAFT.pdf')}",
+        "Cache-Control": "no-store", "X-Stark-Status": "draft",
+    })
+
+
+class PublishRequest(BaseModel):
+    label: str
+    approved_by: str
+    expected_version: StrictInt | None = None
+
+
+@app.post("/api/projects/{pid}/publish")
+def publish(pid: str, body: PublishRequest):
+    _get(pid)
+    return R.publish(pid, body.label, body.approved_by, body.expected_version)
+
+
+@app.get("/api/projects/{pid}/revisions")
+def revisions(pid: str):
+    _get(pid)
+    return R.list_revisions(P.project_dir(pid))
+
+
+def _snapshot(pid: str, revision: str) -> Path:
+    try:
+        return R.snapshot(P.project_dir(pid), revision)
+    except (FileNotFoundError, ValueError):
+        raise HTTPException(404, "Опубликованная версия не найдена")
+
+
+@app.get("/api/projects/{pid}/revisions/{revision}")
+def get_revision(pid: str, revision: str):
+    f = R.safe_child(_snapshot(pid, revision), "project.json")
+    return FileResponse(f, media_type="application/json")
+
+
+@app.get("/api/projects/{pid}/revisions/{revision}/model.glb")
+def get_revision_model(pid: str, revision: str):
+    f = R.safe_child(_snapshot(pid, revision), "model.glb")
+    return FileResponse(f, media_type="model/gltf-binary")
+
+
+@app.get("/api/projects/{pid}/revisions/{revision}/export")
+def get_revision_export(pid: str, revision: str):
+    f = R.safe_child(_snapshot(pid, revision), "instruction.stark")
+    return FileResponse(f, media_type="application/zip", filename=f"{pid}_{revision}.stark")
+
+
+@app.get("/api/projects/{pid}/revisions/{revision}/pdf")
+def get_revision_pdf(pid: str, revision: str):
+    folder = _snapshot(pid, revision)
+    f = R.safe_child(folder, "instruction.pdf")
+    if not f.is_file():
+        # Legacy prototype revisions might predate frozen PDFs. Do not silently
+        # regenerate them with changed fonts or code; publish a new revision.
+        raise HTTPException(404, "В этой версии PDF не сохранён. Опубликуйте новую версию.")
+    return FileResponse(f, media_type="application/pdf", filename=f"{pid}_{revision}.pdf")
 
 
 @app.get("/api/glasses")

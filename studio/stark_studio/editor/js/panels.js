@@ -1,9 +1,9 @@
 // Панели рабочего окна: список шагов и деталей, свойства шага, лента сборки, проблемы.
 import { $, $$, esc, icon, nParts, nSteps, prefs } from './util.js';
-import { S, LANGS, MAX_HINT, change, emit, fasteners, hintOf, hover, isFastener, issues, on, partLabel, partList, pick, select, setLang, shortTitle, stepOfPart, stepParts, partName } from './state.js';
-import { deleteStep, mergeSteps, moveParts, moveStep, partsToNewStep } from './ops.js';
+import { S, LANGS, MAX_HINT, change, emit, fasteners, hintOf, hover, isFastener, issues, on, partPath, flush, resolved, partLabel, partList, pick, select, setLang, shortTitle, stepOfPart, stepParts, partName } from './state.js';
+import { deleteStep, mergeSteps, moveParts, moveStep, partsToNewStep, manualPath, setManualPath } from './ops.js';
 import { writeHints } from './hints.js';
-import { closeMenus, pressed, toast, toggleMenu } from './ui.js';
+import { ask, guarded, closeMenus, pressed, toast, toggleMenu } from './ui.js';
 
 let tab = 'steps', onlyIssues = false;
 const done = (msg) => toast(msg, 'ok', { undo: true });
@@ -136,14 +136,16 @@ function drawDetail() {
       <button class="btn quiet icon sm" data-do="down" title="Позже" aria-label="Переставить шаг позже" ${i < n - 1 ? '' : 'disabled'}>${icon('arrow-down')}</button></div>
     <input id="stepTitle" aria-label="Название шага" title="Название шага" value="${esc(shortTitle(s))}"></div>
   <div class="scroll">
-    ${s.review ? `<div class="warnbox">${icon('triangle-alert')}<span>${esc(s.review[0].toUpperCase() + s.review.slice(1))}</span><button data-do="reviewed">Проверено</button></div>` : ''}
+    ${s.review ? `<section class="reviewcard ${resolved(s) ? 'signed' : ''}"><strong>${resolved(s) ? 'Проверено технологом' : 'Требуется проверка технолога'}</strong><p>${esc(s.review)}</p>
+      ${resolved(s) ? `<p>${esc(s.reviewResolution.reviewer)}: ${esc(s.reviewResolution.reason)}</p><button class="btn quiet" data-do="reopen">Вернуть на проверку</button>` : '<button class="btn" data-do="reviewed">Записать результат проверки</button>'}</section>` : ''}
     ${s.hintStale && ru ? `<div class="warnbox">${icon('triangle-alert')}<span>Состав шага изменился. Подсказка ещё подходит?</span><button data-do="hintok">Подходит</button></div>` : ''}
-    <div class="sec"><h3>Подсказка на очках<span class="lang" role="tablist">${LANGS.map((l) => `<button role="tab" data-lang="${l}" aria-selected="${l === S.lang}" class="${hintOf(s, l).trim() ? '' : 'miss'}" title="${hintOf(s, l).trim() ? '' : 'Нет подсказки'}">${l}</button>`).join('')}</span></h3>
-      <textarea class="inp" id="hintText" rows="3" aria-label="Подсказка на очках" placeholder="Что сделать на этом шаге"></textarea>
+    <div class="sec"><h3>Инструкция оператора<span class="lang" role="tablist">${LANGS.map((l) => `<button role="tab" data-lang="${l}" aria-selected="${l === S.lang}" class="${hintOf(s, l).trim() ? '' : 'miss'}" title="${hintOf(s, l).trim() ? '' : 'Нет подсказки'}">${l}</button>`).join('')}</span></h3>
+      <textarea class="inp" id="hintText" rows="3" aria-label="Инструкция оператора" placeholder="Что сделать на этом шаге"></textarea>
       <div class="under"><button data-do="hint">${icon('sparkles')}<span id="hintAct"></span></button><span id="hintLen"></span></div>
       <button class="fill" data-do="fill"></button></div>
     <div class="sec"><h3>Детали<span>${s.parts.length}</span></h3>${s.parts.map((p) => line([p], partLabel(p))).join('')}</div>
-    ${fasteners(s).length ? `<div class="sec"><h3>Крепёж<span>${fasteners(s).reduce((a, f) => a + f.partIds.length, 0)}</span></h3>${fasteners(s).map((f, k) => line(f.partIds, `${f.name} ×${f.qty}`, `<label class="q"><input class="inp" data-torque="${k}" type="number" min="0" step="0.1" placeholder="–" aria-label="Момент затяжки, Н·м" title="Момент затяжки" value="${f.torqueNm ?? ''}">Н·м</label>`)).join('')}</div>` : ''}
+    ${fasteners(s).length ? `<div class="sec"><h3>Крепёж<span>${fasteners(s).reduce((a, f) => a + f.partIds.length, 0)}</span></h3>${fasteners(s).map((f, k) => line(f.partIds, `${f.name} ×${f.qty}`, `<label class="q"><input class="inp" data-torque="${k}" type="number" min="0" step="0.1" placeholder="–" aria-label="Момент затяжки, Н·м" title="Момент затяжки" value="${esc(f.torqueNm ?? '')}">Н·м</label>`)).join('')}</div>` : ''}
+    <div class="sec"><h3>Траектория установки</h3><p class="muted">Смещения деталей относительно собранного положения.</p><button class="btn" data-do="path">Изменить траекторию</button></div>
     <div class="sec"><h3>Инструмент</h3><input class="inp" id="tool" aria-label="Инструмент" placeholder="Например, шестигранник 5 мм"></div>
     <div class="sec"><h3>Проверки</h3><textarea class="inp" id="checks" rows="3" aria-label="Проверки" placeholder="По одной в строке: прокладка уложена в паз"></textarea></div>
   </div>
@@ -169,6 +171,28 @@ function drawActs() {
     <button class="btn quiet icon" data-do="del" ${S.steps.length < 2 ? 'disabled' : ''} title="Удалить шаг: детали перейдут в соседний" aria-label="Удалить шаг">${icon('trash-2')}</button>`;
 }
 
+async function reviewStep(s) {
+  if (!await guarded(flush)) return;
+  if (S.steps[S.sel] !== s) return;
+  const form = await ask({ title: 'Проверка технолога', text: s.review, ok: 'Записать проверку', fill: (b) => {
+    b.insertAdjacentHTML('beforeend', '<label class="field">Проверил(а)<input required maxlength="120" class="inp" name="reviewer" autocomplete="off"></label><label class="field">Что проверено и на каком основании?<textarea required maxlength="800" class="inp" name="reason" rows="3"></textarea></label>');
+  } });
+  if (!form || S.steps[S.sel] !== s) return;
+  const reason = form.get('reason').trim(), reviewer = form.get('reviewer').trim();
+  if (!reason || !reviewer) return toast('Укажите имя и основание проверки.', 'err');
+  change(() => { s.reviewResolution = { reason, reviewer }; });
+}
+async function editPath(s) {
+  const ids = stepParts(s);
+  const f = await ask({ title: 'Траектория детали', ok: 'Применить', fill: (b) => {
+    b.innerHTML = `<label class="field">Деталь<select class="inp" name="pid">${ids.map((pid) => `<option value="${esc(pid)}">${esc(partLabel(pid))}</option>`).join('')}</select></label><label class="field">Смещения X Y Z в мм, по точке на строку<textarea class="inp" rows="5" name="points" required placeholder="0 100 0"></textarea></label><p class="muted">Оси 3D-вида: Y вверх. Точки идут по ходу установки. Конечная точка 0 0 0 добавляется автоматически. Правка требует проверки технологом.</p>`;
+    const input = b.querySelector('[name=points]'), select = b.querySelector('select');
+    const fill = () => { input.setCustomValidity(''); input.value = (partPath(s, select.value) || []).slice(0, -1).map((pt) => pt.map((x) => Number((1000 * x).toFixed(5))).join(' ')).join('\n'); };
+    input.oninput = () => { try { manualPath(input.value); input.setCustomValidity(''); } catch (e) { input.setCustomValidity(e.message); } };
+    select.onchange = fill; fill();
+  } });
+  if (f && S.steps[S.sel] === s) await guarded(() => { setManualPath(s, f.get('pid'), manualPath(f.get('points'))); });
+}
 $('#detail').addEventListener('click', (e) => {
   const s = S.steps[S.sel], lang = e.target.closest('[data-lang]')?.dataset.lang;
   if (lang) return setLang(lang);
@@ -178,7 +202,9 @@ $('#detail').addEventListener('click', (e) => {
   switch (e.target.closest('[data-do]')?.dataset.do) {
     case 'up': moveStep(i, i - 1); emit('select'); break;
     case 'down': moveStep(i, i + 1); emit('select'); break;
-    case 'reviewed': change(() => { s.review = null; }); break;
+    case 'reviewed': reviewStep(s); break;
+    case 'reopen': change(() => { delete s.reviewResolution; }); break;
+    case 'path': editPath(s); break;
     case 'hintok': change(() => { delete s.hintStale; }); break;
     case 'hint': writeHints({ lang: S.lang, keys: [s.hintKey] }); break;
     case 'fill': writeHints({ lang: S.lang, onlyMissing: true }); break;
@@ -220,7 +246,7 @@ $('#segs').addEventListener('click', (e) => { const b = e.target.closest('button
 function drawIssues() {
   const list = issues(), b = $('#issuesBtn'), err = list.filter((x) => x.level === 'err').length, warn = list.length - err;
   b.className = !list.length ? 'ok' : err ? 'err' : 'warn';
-  b.innerHTML = list.length ? `${icon('triangle-alert')}${[err && `Перед отправкой исправить: ${err}`, warn && `${err ? 'стоит' : 'Стоит'} проверить: ${warn}`].filter(Boolean).join(', ')}` : `${icon('circle-check')}Готово к отправке`;
+  b.innerHTML = list.length ? `${icon('triangle-alert')}${[err && `До публикации исправить: ${err}`, warn && `${err ? 'стоит' : 'Стоит'} проверить: ${warn}`].filter(Boolean).join(', ')}` : `${icon('circle-check')}Черновик без отмеченных проблем`;
   const miss = S.steps.filter((s) => !hintOf(s, 'ru').trim()).length;
   $('#issues').innerHTML = list.map((x) => `<button data-i="${x.i}"><span class="${x.level}">${icon(x.level === 'err' ? 'message-square-warning' : 'triangle-alert')}</span><span>Шаг ${x.i + 1}. ${esc(x.text[0].toUpperCase() + x.text.slice(1))}</span></button>`).join('')
     + (miss ? `<hr><button data-fill>${icon('sparkles')}<span>Написать недостающие подсказки: ${miss}</span></button>` : '');
@@ -242,7 +268,7 @@ export function drawHud(visible) {
   const h = $('#hud'), s = S.steps[S.sel]; h.hidden = !visible;
   if (!visible || !s) return;
   const fix = [s.tool, ...fasteners(s).map((f) => `${f.name} ×${f.qty}${f.torqueNm != null ? `, ${f.torqueNm.toFixed(1)} Н·м` : ''}`)].filter(Boolean).join('  ·  ');
-  h.innerHTML = `<div class="a">Шаг ${S.sel + 1} из ${S.steps.length}</div><div class="b">${esc(hintOf(s) || hintOf(s, 'ru'))}</div>${fix ? `<div class="c">${esc(fix)}</div>` : ''}${s.review ? `<div class="d">! Проверить: ${esc(s.review)}</div>` : ''}`;
+  h.innerHTML = `<div class="a">Шаг ${S.sel + 1} из ${S.steps.length}</div><div class="b">${esc(hintOf(s) || hintOf(s, 'ru'))}</div>${fix ? `<div class="c">${esc(fix)}</div>` : ''}${s.review && !resolved(s) ? `<div class="d">! Проверить: ${esc(s.review)}</div>` : ''}`;
 }
 
 // ---------- связь с состоянием ----------

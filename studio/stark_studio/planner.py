@@ -31,6 +31,7 @@ class PlanResult:
     removals: list[Removal]           # порядок разборки
     interferences: list[tuple[str, str]] = field(default_factory=list)
     contacts: dict[str, set[str]] = field(default_factory=dict)
+    world: CollisionWorld | None = field(default=None, repr=False, compare=False)
 
 
 class Memo:
@@ -40,6 +41,8 @@ class Memo:
     """
 
     def __init__(self):
+        self.models: dict[tuple, object] = {}  # immutable local-coordinate FCL mesh per CAD definition
+        self.origins: dict[str, np.ndarray] = {}
         self.objs: dict[str, object] = {}
         self.hit: dict[tuple, bool] = {}                  # пересекаются ли в собранном виде
         self.near: dict[tuple, bool] = {}                 # касаются ли
@@ -52,7 +55,7 @@ class Memo:
 
 class CollisionWorld:
     def __init__(self, geoms: dict[str, PartGeom], tol: float, memo: Memo | None = None):
-        self.geoms = geoms
+        self.geoms, self.tol = geoms, tol
         self.memo = memo or Memo()
         self.ignore: set[frozenset] = set()
         self.objs = {}
@@ -62,12 +65,27 @@ class CollisionWorld:
             if pid in self.memo.objs:
                 self.objs[pid] = self.memo.objs[pid]
                 continue
-            v = shrink_mesh(g.world_vertices, g.faces, tol)
-            m = fcl.BVHModel()
-            m.beginModel(len(v), len(g.faces))
-            m.addSubModel(v.astype(np.float64), g.faces.astype(np.int32))
-            m.endModel()
-            self.objs[pid] = self.memo.objs[pid] = fcl.CollisionObject(m, fcl.Transform())
+            # A rigid STEP definition has one tessellation. Instances need independent
+            # transforms, not independent normal calculations and BVH trees. Non-rigid
+            # or reflected transforms use the original world-space mesh.
+            pose = g.pose
+            rigid = (g.shape is not None and pose is not None
+                     and np.allclose(pose[:3, :3].T @ pose[:3, :3], np.eye(3), rtol=0, atol=1e-9)
+                     and np.linalg.det(pose[:3, :3]) > 0)
+            rot, origin = (pose[:3, :3], pose[:3, 3]) if rigid else (np.eye(3), np.zeros(3))
+            key = (g.shape, tol) if rigid else None
+            m = self.memo.models.get(key)
+            if m is None:
+                v = (g.world_vertices - origin) @ rot if rigid else g.world_vertices
+                v = shrink_mesh(v, g.faces, tol)
+                m = fcl.BVHModel()
+                m.beginModel(len(g.faces), len(v))
+                m.addSubModel(v.astype(np.float64), g.faces.astype(np.int32))
+                m.endModel()
+                if key is not None:
+                    self.memo.models[key] = m
+            self.memo.origins[pid] = np.array(origin, dtype=np.float64)
+            self.objs[pid] = self.memo.objs[pid] = fcl.CollisionObject(m, fcl.Transform(rot, origin))
         # AABB всех деталей массивами: широкая фаза считается numpy-векторно, а не циклом по парам
         self.ids = list(geoms)
         self.index = {pid: i for i, pid in enumerate(self.ids)}
@@ -92,11 +110,13 @@ class CollisionWorld:
         oa, ob = self.objs.get(a), self.objs.get(b)
         if oa is None or ob is None:
             return False
-        oa.setTransform(fcl.Transform(offset.astype(np.float64)))
+        origin = self.memo.origins[a]
+        oa.setTranslation(origin + offset)
         req, res = fcl.CollisionRequest(), fcl.CollisionResult()
-        hit = fcl.collide(oa, ob, req, res) > 0
-        oa.setTransform(fcl.Transform())
-        return hit
+        try:
+            return fcl.collide(oa, ob, req, res) > 0
+        finally:
+            oa.setTranslation(origin)
 
 
     def distance(self, a: str, b: str) -> float:
@@ -184,53 +204,67 @@ def removable(world: CollisionWorld, pid: str, remaining: list[str], d: np.ndarr
     return None
 
 
+MAX_PAIR_PROBES = 16_384
 FINE_MM = 1.0  # шаг окончательной проверки пути
 
 
 def sweep(world: CollisionWorld, pid: str, cand: np.ndarray, d: np.ndarray, dist: float,
           start: np.ndarray | None = None) -> str | None:
-    """Провести деталь по d на dist мм мимо деталей cand (индексы). Возвращает первую, в которую упёрлись.
+    """Провести деталь по d на dist мм мимо деталей cand (индексы). Возвращает блокирующую деталь либо деталь, для которой исчерпан бюджет проверки.
 
-    Крупный шаг быстро находит почти все столкновения; если он ничего не нашёл, путь проходится ещё раз
-    мелким шагом, чтобы тонкая стенка не проскочила между двумя положениями.
+    Проверяем середину, концы и сетку внутри интервала пересечения габаритов каждой пары.
+    Это дискретная проверка треугольных сеток, не доказательство непрерывного движения.
     start: откуда начинать (смещение от собранного положения) — для второго отрезка пути с поворотом.
     """
-    ga = world.geoms[pid]
-    lo, hi = world.lo[cand], world.hi[cand]
-    thin = min(float(np.min(ga.extents)), float(np.min(hi - lo)))
-    step = float(np.clip(thin / 3.0, 0.5, 10.0))
-    n = int(np.ceil(dist / step))
-    if n > 600:
-        n, step = 600, dist / 600
-    at = np.zeros(3) if start is None else start
-    off = at + d * (np.arange(1, n + 1) * step)[:, None]
-    # на каком шаге чьи габариты пересекаются: сразу вся таблица (шаг × деталь), FCL только для них
-    m = np.all((ga.aabb[0] + off)[:, None] < hi, axis=2) & np.all(lo < (ga.aabb[1] + off)[:, None], axis=2)
-    if step <= FINE_MM and not m.any():
+    if not len(cand):
         return None
-    # та же деталь среди таких же соседей (копия модуля) уже проверена: берём готовый ответ
+    ga = world.geoms[pid]
+    at = np.zeros(3) if start is None else start
+    # Clip each pair to the exact time interval in which both AABBs overlap.
+    # Avoid both endpoint overshoot and a global (distance x part count) matrix.
+    lo, hi = world.lo[cand], world.hi[cand]
+    entry = np.zeros(len(cand))
+    leave = np.full(len(cand), float(dist))
+    offset_box = ga.aabb + at
+    for axis, speed in enumerate(d):
+        if speed == 0:
+            outside = (lo[:, axis] >= offset_box[1, axis]) | (hi[:, axis] <= offset_box[0, axis])
+            leave[outside] = -1
+        else:
+            t0 = (lo[:, axis] - offset_box[1, axis]) / speed
+            t1 = (hi[:, axis] - offset_box[0, axis]) / speed
+            entry = np.maximum(entry, np.minimum(t0, t1))
+            leave = np.minimum(leave, np.maximum(t0, t1))
+    keep = leave > entry
+    if not np.any(keep):
+        return None
+    cand, entry, leave = cand[keep], entry[keep], leave[keep]
     near = {world.rel(pid, world.ids[j]): world.ids[j] for j in cand}
     key = None
     if None not in near and ga.pose is not None:
-        local = tuple(np.round(d @ ga.pose[:3, :3], 4) + 0.0)
-        key = (ga.shape, local, round(dist, 2), tuple(np.round(at @ ga.pose[:3, :3], 3) + 0.0), tuple(sorted(near)))
+        local = tuple(np.round(d @ ga.pose[:3, :3], 8) + 0.0)
+        key = (ga.shape, local, round(dist, 8), tuple(np.round(at @ ga.pose[:3, :3], 8) + 0.0), tuple(sorted(near)))
         if key in world.memo.sweeps:
             hit = world.memo.sweeps[key]
             return near[hit] if hit is not None else None
     found = None
-    for i, j in zip(*np.nonzero(m)):
-        o = world.ids[cand[j]]
-        if world.collide(pid, off[i], o):
-            found = o
+    # Keep probes bounded even for an accidentally kilometre-sized STEP model.
+    # An interval above budget is NOT accepted as clear.
+    for j, t0, t1 in zip(cand, entry, leave):
+        other = world.ids[j]
+        width = t1 - t0
+        mid = t0 + 0.5 * width
+        thin = min(float(min(ga.extents)), float(min(world.hi[j] - world.lo[j])))
+        spacing = min(FINE_MM, max(thin / 3, 0.05))
+        if width > spacing * MAX_PAIR_PROBES or world.collide(pid, at + d * mid, other):
+            found = other
             break
-    if found is None and step > FINE_MM:
-        fine = at + d * np.arange(FINE_MM, dist + 1e-9, FINE_MM)[:, None]
-        m = np.all((ga.aabb[0] + fine)[:, None] < hi, axis=2) & np.all(lo < (ga.aabb[1] + fine)[:, None], axis=2)
-        for i, j in zip(*np.nonzero(m)):
-            o = world.ids[cand[j]]
-            if world.collide(pid, fine[i], o):
-                found = o
-                break
+        intervals = max(1, int(np.ceil(width / spacing)))
+        # Test exact endpoints, never a point beyond the requested segment.
+        if any(world.collide(pid, at + d * t, other)
+               for t in np.linspace(t0, t1, intervals + 1) if t > 0 and t != mid):
+            found = other
+            break
     if key is not None:
         world.memo.sweeps[key] = world.rel(pid, found) if found else None
     return found
@@ -446,10 +480,15 @@ def _cut_vertices(nodes: list[str], adj: dict[str, set[str]]) -> set[str]:
 def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dict[str, list[np.ndarray]] | None = None,
          tol: float = 0.15, up=np.array([0, 0, 1.0]), names: dict[str, str] | None = None,
          memo: Memo | None = None) -> PlanResult:
+    empty = [p for p, g in geoms.items() if not len(g.faces)]
+    if not geoms or empty:
+        raise ValueError("Нельзя проверить траекторию: нет граней " + ", ".join(empty[:8]))
+    if not np.isfinite(tol) or tol < 0:
+        raise ValueError("Допуск коллизий должен быть конечным и неотрицательным")
     world = CollisionWorld(geoms, tol, memo)
     memo = world.memo
     remaining = [pid for pid in geoms]
-    result = PlanResult(removals=[])
+    result = PlanResult(removals=[], world=world)
     fast = {pid for pid in geoms if "fastener" in tags.get(pid, [])}
 
     # интерференции в исходной модели (запрессовка, ошибки CAD)
@@ -464,7 +503,8 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
     interfering = {x for pair in result.interferences for x in pair}
     world.ignore = {frozenset(p) for p in result.interferences}
 
-    sig = {pid: _shape_signature(g) for pid, g in geoms.items()}
+    # Equal extents and polygon count do not make different catalog parts interchangeable.
+    sig = {pid: (_shape_signature(g), g.shape or "", pid in fast) for pid, g in geoms.items()}
 
     # граф касаний: после снятия детали остальные не должны «висеть в воздухе»
     # (в порядке сборки каждая деталь опирается на уже установленные)
@@ -524,6 +564,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
         for p in pids:
             remaining.remove(p)
             remaining_set.discard(p)
+            enclosed_alive[:] -= inside[:, world.index[p]]
             free.pop(p, None)
             dirty.discard(p)
         for p in pids:
@@ -537,7 +578,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
         inside[i] = solid & (vol < vol[i]) & np.all(world.lo >= world.lo[i] - 0.5, axis=1) \
             & np.all(world.hi <= world.hi[i] + 0.5, axis=1)
         inside[i, i] = False
-    alive = np.ones(len(world.ids), bool)
+    enclosed_alive = inside.sum(axis=1)
 
     def local(pid, d):
         axes = (local_dirs or {}).get(pid)
@@ -592,7 +633,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
 
     last: set[str] = set()  # соседи только что снятой детали: сборщику удобнее продолжать рядом
     while remaining:
-        for pid in list(dirty):
+        for pid in sorted(dirty, key=world.index.__getitem__):
             for d in dirs_for(pid):
                 if len(remaining) > 1 and d @ up < -0.99 and pid not in sym:
                     # вниз сквозь стол можно только крепежу (гайки снизу) или если больше никак
@@ -630,13 +671,12 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
                 members = [top]
                 reason = "интерференция в CAD" if top in interfering else "не вынимается по прямой"
                 result.removals.append(Removal([top], None, {top: 0.0}, review=reason))
-            alive[[world.index[p] for p in members]] = False
             take(members)
             continue
 
         nodes = [r for r in remaining if r not in fast]
         cut = _cut_vertices(nodes, adj)
-        full = (inside & alive[None]).any(1)
+        full = enclosed_alive > 0
 
         def score(pid):
             g = geoms[pid]
@@ -651,7 +691,7 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
             return (*kind, 1 if pid not in fast and bolted([pid]) else 0, 0 if connected else 1, 1 if full[world.index[pid]] else 0,
                     -round(float(g.aabb[1] @ up), 1), 0 if pid in last else 1, g.volume)
 
-        order = sorted(pool, key=score)
+        order = sorted(pool, key=lambda pid: (score(pid), world.index[pid]))
         group = alike(order[0], pool) if not turned else [order[0]]
         if order[0] not in fast and len(nodes) > 1:
             # равновесие: первая по правилам деталь, без которой остальное стоит само
@@ -685,7 +725,6 @@ def plan(geoms: dict[str, PartGeom], tags: dict[str, list[str]], local_dirs: dic
         if turned:
             result.removals[-1].per_part_path = {p: bends[p] for p in group}  # type: ignore[attr-defined]
         last = set().union(*[adj[p] for p in group])
-        alive[[world.index[p] for p in group]] = False
         take(group)
     result.removals = place_fasteners(world, result, fast, sig, dirs_for, interfering)
     return result
@@ -840,14 +879,14 @@ MIN_SHOW_MM = 40.0  # чтобы анимация установки была з
 def show_length(asm: list[Removal], hits) -> None:
     """Удлинить короткие пути до MIN_SHOW_MM, но только пока деталь не заденет соседей: путь видит сборщик."""
     installed: list[str] = []
-    for r in asm:
-        mates = set(r.part_ids)
-        if getattr(r, "preload", False):  # вставлен в деталь заранее: едет вместе с ней, ровно столько же
-            for p in r.part_ids:
-                r.distances[p] = carrier.distances[next(iter(carrier.per_part_dir))]
-            installed += mates
+    for i, r in enumerate(asm):
+        # Preserve already checked distances for a single rigid unit, including screws
+        # preloaded in its carrier. Independent visual extension can shear a rigid unit
+        # or send a preloaded screw through an obstacle the carrier itself clears.
+        next_is_preload = i + 1 < len(asm) and getattr(asm[i + 1], "preload", False)
+        if next_is_preload or getattr(r, "preload", False) or getattr(r, "group", False):
+            installed.extend(r.part_ids)
             continue
-        carrier = r
         for p, d in getattr(r, "per_part_dir", {}).items():
             x = r.distances[p]
             if p in getattr(r, "per_part_path", {}):
@@ -856,4 +895,4 @@ def show_length(asm: list[Removal], hits) -> None:
                 if x < want and not hits(p, d, want, installed):
                     r.distances[p] = want
                     break
-        installed += mates
+        installed.extend(r.part_ids)

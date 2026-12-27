@@ -64,8 +64,10 @@ def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[st
                 target = None
             if target is not None:
                 if g.review:
-                    target["review"] = target.get("review") or g.review
+                    target["review"] = "; ".join(dict.fromkeys(filter(None, (target.get("review"), g.review))))
                 same = next((f for f in target["fasteners"] if f["name"] == base_name(names[g.part_ids[0]])), None)
+                if getattr(g, "preload", False) and PRELOAD_CHECK not in target["checks"]:
+                    target["checks"].append(PRELOAD_CHECK)
                 if same is not None:
                     same["partIds"] += list(g.part_ids)
                     same["qty"] = len(same["partIds"])
@@ -78,8 +80,6 @@ def build_steps(plan: PlanResult, names: dict[str, str], tags: dict[str, list[st
                     "torqueNm": None,
                     "partPaths": paths,
                 })
-                if getattr(g, "preload", False):
-                    target["checks"].append(PRELOAD_CHECK)
                 continue
         steps.append({
             "parts": list(g.part_ids),

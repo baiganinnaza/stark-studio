@@ -22,14 +22,14 @@
   <header>
     <img class="logo" src="logo.svg" alt="Stark">
     <span class="grow"></span>
-    <button class="btn quiet" data-act="link"><svg class="i"><use href="icons.svg#glasses"/></svg>Подключить очки</button>
+    <button class="btn quiet" data-legacy hidden data-act="link"><svg class="i"><use href="icons.svg#glasses"/></svg>Подключить очки</button>
   </header>
   <div class="hb">
     <div class="drop" id="drop">
       <svg class="i big"><use href="icons.svg#box"/></svg>
       <div>
         <h1>Перетащите сюда сборку STEP</h1>
-        <p>Studio разберёт её на детали и предложит порядок сборки. Файл остаётся на этом компьютере.</p>
+        <p>От модели до рабочей инструкции: проверьте предложенные шаги, утвердите версию и откройте её в браузере. Для этого не нужны очки.</p>
       </div>
       <div class="go">
         <button class="btn" id="sampleBtn">Открыть пример</button>
@@ -61,8 +61,10 @@
     <button class="btn quiet icon" id="redoBtn" title="Вернуть (Ctrl+Shift+Z)" aria-label="Вернуть" disabled><svg class="i"><use href="icons.svg#redo-2"/></svg></button>
     <button id="saved" disabled></button>
     <span class="grow"></span>
-    <button class="btn quiet" id="linkBtn" title="Подключение очков: Wi‑Fi и кабель"><span id="linkDot" class="dot"></span><span id="linkText">Подключить очки</span></button>
-    <span class="split">
+    <button class="btn quiet" id="historyBtn" title="История опубликованных инструкций">Версии</button>
+    <button class="btn main" id="publishBtn">Опубликовать</button>
+    <button data-legacy hidden class="btn quiet" id="linkBtn" title="Подключение очков: Wi‑Fi и кабель"><span id="linkDot" class="dot"></span><span id="linkText">Подключить очки</span></button>
+    <span class="split" data-legacy hidden>
       <button class="btn main" id="glassesBtn" title="Отправить сборку на очки: по Wi‑Fi, если передача включена, и по кабелю, если он подключён"><svg class="i"><use href="icons.svg#glasses"/></svg>На очки</button>
       <button class="btn main" id="sendMore" aria-haspopup="true" aria-label="Другие способы отправки"><svg class="i"><use href="icons.svg#chevron-down"/></svg></button>
     </span>
@@ -98,7 +100,7 @@
       <button class="btn icon" id="autoFocus" aria-pressed="true" title="Камера следует за шагом" aria-label="Камера следует за шагом"><svg class="i"><use href="icons.svg#video"/></svg></button>
       <button class="btn icon" id="hideFuture" aria-pressed="false" title="Скрыть ещё не установленные детали" aria-label="Скрыть ещё не установленные детали"><svg class="i"><use href="icons.svg#eye-off"/></svg></button>
       <button class="btn icon" id="isolate" aria-pressed="false" title="Показать только детали шага" aria-label="Показать только детали шага"><svg class="i"><use href="icons.svg#focus"/></svg></button>
-      <button class="btn" id="asGlasses" aria-pressed="false"><svg class="i"><use href="icons.svg#glasses"/></svg>Как на очках</button>
+      <button class="btn" id="asGlasses" aria-pressed="false" title="Предпросмотр текущего черновика">Предпросмотр</button>
       <button class="btn icon" data-pane="right" title="Скрыть или показать свойства шага ( ] )" aria-label="Скрыть или показать свойства шага"><svg class="i"><use href="icons.svg#panel-right"/></svg></button>
     </div>
     <div id="hud" hidden></div>
@@ -128,13 +130,16 @@
   <button data-act="home"><svg class="i"><use href="icons.svg#folder-open"/></svg><span>Все проекты</span></button>
   <button data-act="rename"><svg class="i"><use href="icons.svg#pencil"/></svg><span>Переименовать</span></button>
   <hr>
+  <button id="draftPdfBtn"><svg class="i"><use href="icons.svg#download"/></svg><span>Скачать PDF-черновик<small>Не утверждён. Не для производства.</small></span></button>
+  <button id="diagnosticsBtn"><svg class="i"><use href="icons.svg#box"/></svg><span>Отчёт об импорте</span></button>
+  <button id="legacyBtn"><svg class="i"><use href="icons.svg#glasses"/></svg><span>Дополнительно: режим очков</span></button>
   <button id="hintsBtn"><svg class="i"><use href="icons.svg#sparkles"/></svg><span>Написать подсказки<small>Для всех шагов: ru, kk или en</small></span></button>
   <button id="replanBtn"><svg class="i"><use href="icons.svg#refresh-cw"/></svg><span>Пересчитать шаги из CAD<small>Ваши правки будут заменены</small></span></button>
 </div>
 <div class="pop" id="sendMenu" hidden>
   <button id="sendWifi"><svg class="i"><use href="icons.svg#wifi"/></svg><span>Только по Wi‑Fi<small id="sendWifiNote"></small></span></button>
   <button id="sendUsb"><svg class="i"><use href="icons.svg#usb"/></svg><span>Только по кабелю<small>Очки подключены по USB</small></span></button>
-  <button id="exportBtn"><svg class="i"><use href="icons.svg#download"/></svg><span>Скачать файл .stark<small>Для флешки или архива</small></span></button>
+  <button id="exportBtn"><svg class="i"><use href="icons.svg#download"/></svg><span>Скачать черновик .stark<small>Не является утверждённой версией</small></span></button>
 </div>
 <div class="pop" id="rowMenu" hidden>
   <button data-row="rename"><svg class="i"><use href="icons.svg#pencil"/></svg><span>Переименовать</span></button>
@@ -177,6 +182,15 @@
       <button id="linkSend" class="btn main">Отправить на очки</button>
     </div>
   </div>
+</dialog>
+
+<dialog id="historyDlg" class="wide" aria-labelledby="historyTitle">
+  <div class="dh"><span id="historyTitle">Опубликованные версии</span><button class="btn quiet icon x" data-close aria-label="Закрыть">×</button></div>
+  <div class="db"><p class="muted">Изменения черновика не меняют уже опубликованные инструкции. Загрузки относятся к выбранной версии.</p><div id="revisionList" aria-live="polite"></div></div>
+</dialog>
+<dialog id="reportDlg" aria-labelledby="reportTitle">
+  <div class="dh"><span id="reportTitle">Отчёт об импорте</span><button class="btn quiet icon x" data-close aria-label="Закрыть">×</button></div>
+  <div class="db" id="reportBody"></div>
 </dialog>
 
 <dialog id="importDlg" aria-labelledby="importName">

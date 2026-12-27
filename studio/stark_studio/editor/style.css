@@ -262,3 +262,24 @@ legend { padding: 0; margin-bottom: 8px; }
   #toast { animation: rise .18s ease-out; }
   @keyframes rise { from { opacity: 0; transform: translateY(6px); } }
 }
+
+/* Проверка технолога и опубликованные инструкции */
+.field { display:grid; gap:5px; margin:12px 0; font-weight:500; }
+.reviewcard { padding:12px; margin:10px; border-left:3px solid var(--review); background:var(--raised); overflow-wrap:anywhere; }
+.reviewcard.signed { border-color:var(--ok); }
+.reviewcard strong { display:block; margin-bottom:5px; }
+.revision { padding:14px 0; border-top:1px solid var(--line); }
+.revision strong,.revision small { display:block; overflow-wrap:anywhere; }
+.revision small { color:var(--muted); margin:3px 0 8px; }
+.revision nav { display:flex; flex-wrap:wrap; gap:6px; }
+#revisionList { max-height:62vh; overflow:auto; }
+.no-webgl { color:var(--text); padding:80px 20px; max-width:52ch; margin:auto; }
+@media (max-width:600px) {
+  #top { flex-wrap:wrap; padding:4px 8px; }
+  #work, #work.no-left, #work.no-right, #work.no-left.no-right { grid-template-rows:auto 48vh 62px auto auto auto; }
+  #historyBtn,#publishBtn { margin-block:2px; }
+  .tools { max-width:100%; flex-wrap:wrap; }
+  .tools.r { top:auto; bottom:4px; }
+  .hb { padding:16px 10px; }
+  .tbl .c0,.tbl th:first-child { display:none; }
+}

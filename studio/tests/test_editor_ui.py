@@ -79,7 +79,7 @@ class Ui:
     def __init__(self, page, base, pid):
         self.page, self.errors = page, []
         page.on("pageerror", lambda e: self.errors.append(str(e)))
-        page.goto(f"{base}/#p={pid}")
+        page.goto(f"{base}/?legacy=1#p={pid}")
         page.wait_for_selector("#stepList > *")
         self.idle()
 

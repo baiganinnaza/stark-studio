@@ -4,18 +4,19 @@ import { S, LANGS, applyServer, flush, hintOf } from './state.js';
 import { ask, guarded, toast } from './ui.js';
 
 /** keys — только эти шаги; onlyMissing — написанное не трогать. */
-export function writeHints({ lang, keys = null, onlyMissing = false }) {
+export function writeHints({ lang, keys = null, onlyMissing = false, allowLLM = false }) {
   return guarded(async () => {
     await flush(); // сервер берёт шаги с диска
+    const expected = S.project.draftVersion ?? 0, pid = S.project.id;
     const was = keys?.length === 1 ? S.hints[lang]?.[keys[0]] : null;
-    const r = await api(`/api/projects/${S.project.id}/hints`, json('POST', { lang, keys, only_missing: onlyMissing }));
+    const r = await api(`/api/projects/${S.project.id}/hints`, json('POST', { lang, keys, only_missing: onlyMissing, allow_llm: allowLLM, expected_version: S.project.draftVersion ?? 0 }));
+    if (S.project?.id !== pid) throw new Error('Подсказки сохранены в исходном проекте. Сейчас открыт другой.');
     if (r.source === 'nothing') { toast(`Все подсказки (${lang}) уже написаны`); return; }
     const touched = new Set(keys || r.project.steps.filter((s) => r.project.hints[lang]?.[s.hintKey] !== S.hints[lang]?.[s.hintKey]).map((s) => s.hintKey));
-    if (lang === 'ru') for (const s of r.project.steps) if (touched.has(s.hintKey)) delete s.hintStale;
-    applyServer(r.project);
-    const llm = r.source === 'llm';
-    if (was && was === r.project.hints[lang][keys[0]]) { toast(llm ? 'Модель предложила тот же текст' : 'Без ключа LLM подсказка пишется по шаблону, она уже такая'); return; }
-    const failed = /LLM недоступен|STARK_LLM/.test(r.source) ? ' LLM недоступна, взят шаблон.' : llm ? '' : ' По шаблону: ключ LLM не задан.';
+    applyServer(r.project, expected);
+    const llm = r.source === 'llm', mixed = r.source === 'mixed';
+    if (was && was === r.project.hints[lang][keys[0]]) { toast(llm || mixed ? 'Предложен тот же текст' : 'Локальный шаблон предложил тот же текст'); return; }
+    const failed = mixed ? ' Использованы и внешний ИИ, и локальные шаблоны.' : /LLM недоступен|STARK_LLM/.test(r.source) ? ' LLM недоступна, взят шаблон.' : llm ? '' : ' Локальный шаблон.';
     toast((keys ? 'Подсказка написана.' : `Подсказки (${lang}) написаны: ${nSteps(touched.size)}.`) + failed, 'ok', { undo: true });
   }, keys ? 'Пишу подсказку…' : 'Пишу подсказки…');
 }
@@ -28,10 +29,11 @@ export async function askHints() {
     fill: (b) => {
       b.innerHTML = `<fieldset class="axis"><legend>Язык</legend>${LANGS.map((l) => `<label><input type="radio" name="lang" value="${l}" ${l === S.lang ? 'checked' : ''}><span>${esc(l)}</span></label>`).join('')}</fieldset>
         <label class="opt"><input type="radio" name="what" value="missing" checked><span>Только недостающие <b id="missN"></b><small>Написанное останется как есть</small></span></label>
-        <label class="opt"><input type="radio" name="what" value="all"><span>Все заново<small>Заменит и то, что вы написали сами. Можно отменить через Ctrl+Z</small></span></label>`;
+        <label class="opt"><input type="radio" name="what" value="all"><span>Все заново<small>Заменит и то, что вы написали сами. Можно отменить через Ctrl+Z</small></span></label>
+        <label class="opt"><input type="checkbox" name="allowLLM"><span>Разрешить внешний ИИ только для этого запроса<small>Настроенному провайдеру будут переданы сведения о шагах и деталях. Без разрешения используется локальный шаблон.</small></span></label>`;
       const upd = () => { b.querySelector('#missN').textContent = miss(b.querySelector('[name=lang]:checked').value); };
-      b.addEventListener('change', upd); upd();
+      b.onchange = upd; upd();
     },
   });
-  if (f) await writeHints({ lang: f.get('lang'), onlyMissing: f.get('what') === 'missing' });
+  if (f) await writeHints({ lang: f.get('lang'), onlyMissing: f.get('what') === 'missing', allowLLM: f.has('allowLLM') });
 }

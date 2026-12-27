@@ -34,9 +34,18 @@ function renderLink() {
 }
 
 export async function pollLink() {
+  if (!legacy && !dlg.open) return;
   try { link.status = await api('/api/link'); renderLink(); } catch { /* сервер перезапускается */ }
 }
-setInterval(pollLink, 3000); pollLink();
+let legacy = new URLSearchParams(location.search).get('legacy') === '1';
+function legacyMode(active) {
+  legacy = active; document.querySelectorAll('[data-legacy]').forEach((el) => { el.hidden = !active; });
+  $('#legacyBtn span').textContent = active ? 'Скрыть режим очков' : 'Дополнительно: режим очков';
+  if (active) pollLink();
+}
+legacyMode(legacy);
+$('#legacyBtn').onclick = () => legacyMode(!legacy);
+setInterval(pollLink, 3000);
 const linkCall = (path, body) => async () => { link.status = await api(`/api/link/${path}`, body ? json('POST', body) : { method: 'POST' }); renderLink(); };
 
 export function openLink() { pollLink(); if (!dlg.open) dlg.showModal(); }

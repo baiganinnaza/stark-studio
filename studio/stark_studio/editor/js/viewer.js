@@ -14,12 +14,13 @@ const CYCLE = 2400, MOVE = 0.6;                                            // д
 export const view = { explode: 0, autoFocus: true, hideFuture: false, isolate: false, asGlasses: false };
 
 const box = $('#viewer');
-const renderer = new THREE.WebGLRenderer({ antialias: true });
-renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
-box.appendChild(renderer.domElement);
+let renderer = null;
+try { renderer = new THREE.WebGLRenderer({ antialias: true }); }
+catch { box.innerHTML = '<p class="no-webgl">3D-вид недоступен: браузер не поддерживает WebGL 2. Откройте проект в другом браузере для проверки геометрии. Текст и список деталей доступны.</p>'; }
+if (renderer) { renderer.setPixelRatio(Math.min(devicePixelRatio, 2)); box.appendChild(renderer.domElement); }
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(34, 1, 0.001, 100);
-const controls = new OrbitControls(camera, renderer.domElement);
+const controls = new OrbitControls(camera, renderer?.domElement || box);
 controls.enableDamping = !calmMotion.matches;
 scene.add(new THREE.HemisphereLight(0xffffff, 0x55585e, 2.1));
 const sun = new THREE.DirectionalLight(0xffffff, 2.2); sun.position.set(1, 2, 1.4); scene.add(sun);
@@ -38,7 +39,7 @@ const restart = () => { cycleStart = performance.now(); restyle(); };
 
 function resize() {
   const w = box.clientWidth, h = box.clientHeight;
-  if (!w || !h) return;
+  if (!renderer || !w || !h) return;
   renderer.setSize(w, h, false); camera.aspect = w / h; camera.updateProjectionMatrix(); redraw();
 }
 new ResizeObserver(resize).observe(box);
@@ -50,11 +51,13 @@ function calm(c) {
   return new THREE.Color(l, l, l).lerp(c, 0.14).multiplyScalar(0.8);
 }
 
-export async function loadModel(pid) {
+export async function loadModel(pid, metadata = S.project.parts) {
+  if (!renderer) return;
+
   const gltf = await new GLTFLoader().loadAsync(`/api/projects/${pid}/model.glb?t=${Date.now()}`);
   unload();
   root = gltf.scene; scene.add(root); root.updateMatrixWorld(true);
-  for (const p of S.project.parts) {
+  for (const p of metadata) {
     const obj = root.getObjectByName(p.id);
     if (!obj) continue;
     const mats = [];
@@ -215,6 +218,7 @@ function partAt(e) {
 
 /** onPick(partId, {add}) — щелчок по детали; onPoint(partId, x, y) — деталь под курсором. */
 export function onParts({ onPick, onPoint }) {
+  if (!renderer) return;
   const cv = renderer.domElement;
   let down = null, last = null;
   cv.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; fly = null; last = null; hover(null); onPoint(null); });

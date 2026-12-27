@@ -2,7 +2,7 @@
 import { $, $$, api, esc, icon, json, nParts, nSteps, plural } from './util.js';
 import { S } from './state.js';
 import { ask, askText, guarded, toast, toggleMenu } from './ui.js';
-import { link, openLink } from './send.js';
+import { openLink } from './send.js';
 
 let list = [];
 let openProject = () => {};
@@ -15,8 +15,7 @@ function when(iso) {
 function readiness(p) {
   if (p.noHint) return ['err', 'message-square-warning', `Нет подсказок: ${plural(p.noHint, 'шаг', 'шага', 'шагов')}`];
   if (p.review) return ['warn', 'triangle-alert', `Проверить: ${plural(p.review, 'шаг', 'шага', 'шагов')}`];
-  const c = link.status?.current;
-  return c?.id === p.id ? ['ok', 'glasses', `На очках, версия ${c.version}`] : ['ok', 'circle-check', 'Готов к отправке'];
+  return ['ok', 'circle-check', 'Черновик без отмеченных проблем'];
 }
 function draw() {
   const q = $('#projectQuery').value.trim().toLowerCase();
@@ -42,7 +41,7 @@ $$('#rowMenu button').forEach((b) => {
   b.onclick = async () => {
     const p = list.find((x) => x.id === menuFor); if (!p) return;
     if (b.dataset.row === 'rename') { if (await renameProject(p)) guarded(refreshHome); return; }
-    if (!await ask({ title: `Удалить «${p.name}»?`, text: 'Шаги, подсказки и исходный STEP удалятся с этого компьютера. Вернуть их нельзя. Сборка, уже отправленная на очки, там останется.', ok: 'Удалить', danger: true })) return;
+    if (!await ask({ title: `Удалить «${p.name}»?`, text: 'Удалятся исходный STEP и черновик. Проекты с опубликованными версиями удалить нельзя.', ok: 'Удалить', danger: true })) return;
     guarded(async () => { await api(`/api/projects/${p.id}`, { method: 'DELETE' }); await refreshHome(); toast(`Удалено: ${p.name}`); }, 'Удаляю…');
   };
 });
@@ -50,7 +49,15 @@ $$('#rowMenu button').forEach((b) => {
 export async function renameProject(p) {
   const name = await askText('Название сборки', p.name, 'Переименовать');
   if (!name || name === p.name) return null;
-  return await guarded(() => api(`/api/projects/${p.id}`, json('PATCH', { name }))) ? name : null;
+  let okName = null;
+  await guarded(async () => {
+    const data = await api(`/api/projects/${p.id}`, json('PATCH', { name, expected_version: p.draftVersion ?? null }));
+    // Keep the old token if another session edited before this rename; its
+    // changed steps have not been loaded and must not be overwritten.
+    if (data.draftVersion === (p.draftVersion ?? 0) + 1) p.draftVersion = data.draftVersion;
+    okName = data.name;
+  });
+  return okName;
 }
 
 // ---------- импорт ----------
@@ -66,7 +73,7 @@ async function importFile(f) {
   guarded(async () => {
     const data = await api('/api/projects', { method: 'POST', body: fd });
     await openProject(data);
-    toast(`Импортировано: ${nParts(data.parts.length)}, ${nSteps(data.steps.length)}`);
+    toast(`Импортировано: ${nParts(data.parts.length)}, ${nSteps(data.steps.length)}.${data.importDiagnostics?.warnings?.length ? " Есть замечания: откройте отчёт об импорте в меню проекта." : ""}`);
   }, 'Разбираю сборку и считаю порядок…');
 }
 $('#fileBtn').onclick = () => $('#fileInput').click();

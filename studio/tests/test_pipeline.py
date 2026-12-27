@@ -227,7 +227,7 @@ def test_openrouter_hints(proj, monkeypatch):
     monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
     monkeypatch.setattr(H.urllib.request, "urlopen", fake_urlopen)
     assert H.llm_provider() == "openrouter"
-    data, src = P.regenerate_hints(proj["id"], "en")
+    data, src = P.regenerate_hints(proj["id"], "en", use_llm=True)
     assert src == "llm"
     assert set(data["hints"]["en"].values()) == {"Подсказка OR"}
     assert sent["auth"] == "Bearer sk-or-test" and sent["url"] == H.OPENROUTER_URL
@@ -235,7 +235,7 @@ def test_openrouter_hints(proj, monkeypatch):
     assert "STEP" not in sent["body"]["messages"][0]["content"]  # без геометрии и файла
 
     monkeypatch.setenv("STARK_LLM_PROVIDER", "nope")
-    _, src = P.regenerate_hints(proj["id"], "en")
+    _, src = P.regenerate_hints(proj["id"], "en", use_llm=True)
     assert src.startswith("template")
 
 

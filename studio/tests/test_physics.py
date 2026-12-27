@@ -151,8 +151,8 @@ def test_invented_numbers_are_rejected(monkeypatch):
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     monkeypatch.setattr(H, "llm_provider", lambda: "anthropic")
     monkeypatch.setattr(H, "_ask_anthropic", lambda prompt: answer)
-    got, src = H.generate_hints("Изделие", steps, {"P1": "Крышка"}, "ru")
-    assert src == "llm" and set(got) == {"H1", "H2", "H3"}
+    got, src = H.generate_hints("Изделие", steps, {"P1": "Крышка"}, "ru", use_llm=True)
+    assert src == "mixed" and set(got) == {"H1", "H2", "H3"}
     assert got["H1"].startswith("Установите: Крышка")  # выдуманный момент: вместо него шаблон
     assert "9,5" in got["H2"] and got["H3"].startswith("Поставьте крышку")
 

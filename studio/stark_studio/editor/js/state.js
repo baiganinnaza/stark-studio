@@ -27,6 +27,7 @@ export const emit = (name, detail) => bus.dispatchEvent(new CustomEvent(name, { 
 export const fasteners = (s) => s.fasteners || [];
 export const stepParts = (s) => [...s.parts, ...fasteners(s).flatMap((f) => f.partIds)];
 export const partPath = (s, pid) => s.partPaths?.[pid] || fasteners(s).map((f) => f.partPaths?.[pid]).find(Boolean) || null;
+export const resolved = (s) => Boolean(s.reviewResolution?.reason?.trim() && s.reviewResolution?.reviewer?.trim());
 export const hintOf = (s, lang = S.lang) => S.hints[lang]?.[s.hintKey] || '';
 
 export const baseName = (n) => n.replace(/([:#]\d+|_\d+)$/, '').trim(); // как base_name в steps.py
@@ -66,8 +67,8 @@ export function issues() {
   S.steps.forEach((s, i) => {
     const ru = hintOf(s, 'ru').trim();
     if (!ru) out.push({ i, level: 'err', text: 'Нет подсказки на русском' });
-    if (s.review) out.push({ i, level: 'warn', text: s.review });
-    if (s.hintStale && ru) out.push({ i, level: 'warn', text: 'Состав шага изменился, проверьте подсказку' });
+    if (s.review && !resolved(s)) out.push({ i, level: 'warn', block: true, text: s.review });
+    if (s.hintStale && ru) out.push({ i, level: 'warn', block: true, text: 'Состав шага изменился, проверьте подсказку' });
     if (ru.length > MAX_HINT) out.push({ i, level: 'warn', text: `Подсказка длиннее ${MAX_HINT} символов` });
   });
   return out;
@@ -148,25 +149,51 @@ export const isDirty = () => rev !== savedRev;
 function touch() {
   rev++;
   clearTimeout(timer);
-  timer = setTimeout(() => flush().catch(() => {}), 700);
+  if (S.saveError?.status !== 409) timer = setTimeout(() => flush().catch(() => {}), 700);
   emit('save');
 }
 
 /** Дождаться, пока всё сохранится. Обязательно перед отправкой, экспортом и подсказками: сервер берёт шаги с диска. */
+const canRedrawDetail = () => !document.activeElement?.matches('#detail input, #detail textarea');
+export function draftCopy() {
+  return { ...S.project, steps: structuredClone(S.steps), hints: structuredClone(S.hints), recovery: true };
+}
 export function flush() {
   clearTimeout(timer);
   chain = chain.catch(() => {}).then(async () => {
     if (!S.project || rev === savedRev) return;
-    const saving = rev;
+    const project = S.project;
+    if (S.saveError?.status === 409) throw S.saveError; // never silently overwrite another editor
     S.saving = true; emit('save');
     try {
-      const data = await api(`/api/projects/${S.project.id}/steps`, json('PUT', { steps: S.steps, hints: S.hints }));
-      savedRev = saving; S.saveError = null;
-      S.project.stats = data.stats;
+      while (project === S.project && rev !== savedRev) {
+        const saving = rev;
+        const data = await api(`/api/projects/${encodeURIComponent(project.id)}/steps`,
+          json('PUT', { steps: S.steps, hints: S.hints, expected_version: project.draftVersion ?? 0 }));
+        if (project !== S.project) return;
+        savedRev = saving; S.saveError = null; project.draftVersion = data.draftVersion ?? project.draftVersion;
+        project.stats = data.stats;
+        // The backend may restore a protected flag or invalidate an old sign-off.
+        // Never replace in-flight typing with the earlier server snapshot.
+        if (saving === rev && data.steps) {
+          const byKey = new Map(data.steps.map((s) => [s.hintKey, s]));
+          let refresh = false;
+          for (const s of S.steps) {
+            const accepted = byKey.get(s.hintKey); if (!accepted) continue;
+            for (const k of ['review', 'reviewResolution', 'hintStale']) {
+              if (JSON.stringify(s[k]) === JSON.stringify(accepted[k])) continue;
+              if (accepted[k] === undefined) delete s[k]; else s[k] = accepted[k];
+              refresh = true;
+            }
+          }
+          if (refresh) emit('steps', { typing: !canRedrawDetail() });
+        }
+      }
     } catch (e) {
-      S.saveError = e;
-      clearTimeout(timer); timer = setTimeout(() => flush().catch(() => {}), 5000);
-      throw new Error(`Не удалось сохранить правки. ${e.message}`);
+      const error = Object.assign(new Error(e.status === 409 ? 'Черновик изменён в другом окне. Скачайте свои правки, затем откройте актуальную версию.' : `Не удалось сохранить правки. ${e.message}`), { status: e.status });
+      S.saveError = error; clearTimeout(timer);
+      if (!e.status || e.status >= 500) timer = setTimeout(() => flush().catch(() => {}), 5000);
+      throw error;
     } finally { S.saving = false; emit('save'); }
   });
   return chain;
@@ -190,7 +217,14 @@ export function setProject(data) {
 }
 
 /** Сервер пересчитал шаги или подсказки и уже сохранил их. Предыдущее состояние остаётся в отмене. */
-export function applyServer(data) {
+export function applyServer(data, expectedVersion = null) {
+  // A back/forward navigation or another save may finish before a slow server
+  // transformation. Do not attach its result to a different or newer draft.
+  if (S.project?.id !== data.id) throw new Error('Результат сохранён в исходном проекте; открыт другой проект.');
+  if (isDirty() || (expectedVersion !== null && (S.project.draftVersion ?? 0) !== expectedVersion)) {
+    S.saveError = Object.assign(new Error('Версия изменилась во время расчёта. Скачайте текущие правки перед обновлением.'), {status:409});
+    emit('save'); throw S.saveError;
+  }
   undoStack.push(snap()); redoStack.length = 0; lastKey = null;
   adopt(data);
   S.sel = Math.max(0, Math.min(S.sel, S.steps.length - 1));
